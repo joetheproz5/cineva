@@ -390,7 +390,8 @@
 #featured + .rail,
 #featured + #rails { margin-top: 54px; }
 
-html, body { overflow-x: hidden; }
+html { overflow-x: hidden; }
+body { overflow-x: visible; }
 /* clip avoids turning body into its own scroll container on mobile WebViews. */
 @supports (overflow: clip) { html, body { overflow-x: clip; } }
 
