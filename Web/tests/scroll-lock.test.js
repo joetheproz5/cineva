@@ -5,6 +5,12 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const app = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
+const css = fs.readFileSync(path.resolve(__dirname, "..", "ui.css"), "utf8");
+
+test("root overflow does not turn body into a nested scroll container", () => {
+  assert.match(css, /html, body \{ overflow-x: hidden; \}/);
+  assert.match(css, /@supports \(overflow: clip\) \{ html, body \{ overflow-x: clip; \} \}/);
+});
 
 test("page scroll locks are reference-counted instead of being overwritten", () => {
   assert.match(app, /const pageScrollLockOwners = new Set\(\)/);

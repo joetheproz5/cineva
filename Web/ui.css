@@ -391,6 +391,8 @@
 #featured + #rails { margin-top: 54px; }
 
 html, body { overflow-x: hidden; }
+/* clip avoids turning body into its own scroll container on mobile WebViews. */
+@supports (overflow: clip) { html, body { overflow-x: clip; } }
 
 @media (max-width: 650px) {
   #app { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
