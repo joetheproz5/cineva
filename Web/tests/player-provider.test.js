@@ -11,9 +11,9 @@ const providerDefinitions = providerList && selectedProvider ? `${providerList}\
 const start = source.indexOf("function playerURL");
 const end = source.indexOf("function nextPlayerEpisode");
 
-function buildURLFor(provider, item, progress = 0) {
+function buildURLFor(provider, item, progress = 0, autoplayNext = true) {
   if (!providerDefinitions || start === -1 || end === -1) throw new Error("Player URL functions were not found.");
-  const context = { URLSearchParams, currentPreferences:() => ({ playerProvider:provider, autoplayNext:true }) };
+  const context = { URLSearchParams, currentPreferences:() => ({ playerProvider:provider, autoplayNext }) };
   vm.createContext(context);
   vm.runInContext(`${providerDefinitions}\n${source.slice(start, end)}`, context);
   return context.playerURL(item, progress);
@@ -30,7 +30,7 @@ test("CineSrc is the default provider and unknown settings fall back to it", () 
   assert.match(url, /^https:\/\/cinesrc\.st\/embed\/movie\/550\?/);
 });
 
-test("CineSrc embeds use TMDB routes, autonext, resume, and brand color", () => {
+test("CineSrc embeds use TMDB routes, the auto-next preference, resume, and brand color", () => {
   const movie = new URL(buildURLFor("cinesrc", { type:"movie", id:550 }, 1712));
   assert.equal(`${movie.origin}${movie.pathname}`, "https://cinesrc.st/embed/movie/550");
   assert.equal(movie.searchParams.get("autoplay"), "true");
@@ -48,7 +48,7 @@ test("the player does not add a page-level skip overlay over CineSrc's native co
   assert.doesNotMatch(source, /data-skip-intro|skip-intro-button|api\.theintrodb\.org/);
 });
 
-test("VidFast embeds enable autoPlay, autoNext, theme, and startAt resume", () => {
+test("VidFast embeds enable autoPlay, the auto-next preference, theme, and startAt resume", () => {
   const movie = new URL(buildURLFor("vidfast", { type:"movie", id:550 }, 640));
   assert.equal(`${movie.origin}${movie.pathname}`, "https://vidfast.vc/movie/550");
   assert.equal(movie.searchParams.get("autoPlay"), "true");
@@ -57,6 +57,14 @@ test("VidFast embeds enable autoPlay, autoNext, theme, and startAt resume", () =
   const show = new URL(buildURLFor("vidfast", { type:"tv", id:71712, season:4, episode:2 }));
   assert.equal(show.pathname, "/tv/71712/4/2");
   assert.equal(show.searchParams.has("startAt"), false);
+});
+
+test("disabling autoplay next disables provider-side auto-next and defaults off", () => {
+  assert.match(source, /DEFAULT_PREFERENCES = \{ autoplayNext:false/);
+  const cinesrc = new URL(buildURLFor("cinesrc", { type:"tv", id:71712, season:4, episode:2 }, 0, false));
+  assert.equal(cinesrc.searchParams.get("autonext"), "false");
+  const vidfast = new URL(buildURLFor("vidfast", { type:"tv", id:71712, season:4, episode:2 }, 0, false));
+  assert.equal(vidfast.searchParams.get("autoNext"), "false");
 });
 
 test("MultiEmbed uses the video_id query format for movies and episodes", () => {

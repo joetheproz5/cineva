@@ -96,6 +96,31 @@ let deferredInstallPrompt;
 const continuePosterRepairs = new Set();
 const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
 let profileGateLayoutAbortController = null;
+// Page scroll locks are reference-counted by owner so a dialog, the mobile
+// search page, or a title overlay can never leave <body> permanently fixed.
+const pageScrollLockOwners = new Set();
+let pageScrollLockSnapshot = null;
+function lockPageScroll(owner) {
+  if (!owner) return;
+  pageScrollLockOwners.add(owner);
+  if (pageScrollLockOwners.size > 1) return;
+  pageScrollLockSnapshot = {
+    body: document.body.style.getPropertyValue("overflow"),
+    root: document.documentElement.style.getPropertyValue("overflow")
+  };
+  document.body.style.setProperty("overflow", "hidden");
+  document.documentElement.style.setProperty("overflow", "hidden");
+}
+function unlockPageScroll(owner) {
+  if (owner) pageScrollLockOwners.delete(owner); else pageScrollLockOwners.clear();
+  if (pageScrollLockOwners.size || !pageScrollLockSnapshot) return;
+  const snapshot = pageScrollLockSnapshot;
+  pageScrollLockSnapshot = null;
+  if (snapshot.body) document.body.style.setProperty("overflow", snapshot.body);
+  else document.body.style.removeProperty("overflow");
+  if (snapshot.root) document.documentElement.style.setProperty("overflow", snapshot.root);
+  else document.documentElement.style.removeProperty("overflow");
+}
 const playbackWatch = { sample:null, buffered:0, bufferType:null, accessToken:null, batch:null, sending:false, timer:null };
 const SESSION_KEY = "cineva.supabase.session";
 const SESSION_REFRESH_LOCK = "seven-auth-session-refresh";
@@ -180,7 +205,7 @@ function applyLocale() {
   document.documentElement.lang = { English:"en", Arabic:"ar", French:"fr" }[language] || "en";
   document.documentElement.dir = language === "Arabic" ? "rtl" : "ltr";
 }
-const DEFAULT_PREFERENCES = { autoplayNext:true, autoplayPreviews:true, episodeAlerts:false, maturity:"18+", language:"English", familySafe:false, favoriteGenres:[], contentMix:"both", blockScary:false, searchEnabled:true, moviesEnabled:true, seriesEnabled:true, introEnabled:true, playerProvider:"cinesrc" };
+const DEFAULT_PREFERENCES = { autoplayNext:false, autoplayPreviews:true, episodeAlerts:false, maturity:"18+", language:"English", familySafe:false, favoriteGenres:[], contentMix:"both", blockScary:false, searchEnabled:true, moviesEnabled:true, seriesEnabled:true, introEnabled:true, playerProvider:"cinesrc" };
 const PLAYER_PROVIDERS = Object.freeze(["cinesrc", "vidfast", "multiembed", "vidsrc", "2embed"]);
 const PREVIOUS_EPISODE_WATCHED_PERCENT = 50;
 const NEXT_EPISODE_CONFIRMATION_PERCENT = 25;
@@ -849,7 +874,7 @@ async function refreshCatalogNow() {
   state.catalog = { "Trending now": results(trending), "New movies": results(recent), "New series": results(airing), "Popular movies": results(movies), "Popular series": results(shows), "Coming soon": upcomingTitles(upcomingMovies, upcomingShows), "All-time greats": shuffle([...results(topMovies), ...results(topShows)]), "Action & adventure": shuffle([...results(actionMovies), ...results(actionShows)]), ...(seasonalName && seasonalData ? { [seasonalName]: results(seasonalData) } : {}) };
   void loadNewEpisodes();
 }
-function playMovieNow(movie, resume = false) { const key = { type:"movie", id:movie.id }; state.player = { ...key, title:titleOf(movie), overview:movie.overview, posterPath:movie.poster_path, genreIds:(movie.genres || []).map(genre => genre.id), startAt:resume ? savedStart(key) : 0 }; state.route = "player"; partyHostTitleChanged(); render(); scrollToTop(); }
+function playMovieNow(movie, resume = false) { const key = { type:"movie", id:movie.id }; state.player = { ...key, title:titleOf(movie), overview:movie.overview, posterPath:movie.poster_path, genreIds:(movie.genres || []).map(genre => genre.id), startAt:resume ? savedStart(key) : 0 }; lastPlayerProgress = null; state.route = "player"; partyHostTitleChanged(); render(); scrollToTop(); }
 const GOOGLE_OAUTH_VERIFIER_KEY = "seven.google.oauth.verifier";
 const DISCORD_OAUTH_VERIFIER_KEY = "seven.discord.oauth.verifier";
 const SOCIAL_OAUTH_CALLBACK_KEY = "seven.social.oauth.callback";
@@ -1538,6 +1563,12 @@ function restoreAppNavigation(event) {
 window.addEventListener("popstate", restoreAppNavigation);
 function render() { return renderWithSettingsPageTransition(renderCurrentRoute); }
 function renderCurrentRoute() {
+  // Menus and dialogs live outside #app, so a route change must dismiss them
+  // explicitly or their scrims keep intercepting touch/wheel input.
+  closeTitleOverlays();
+  if (state.route !== "msearch") unlockPageScroll("msearch");
+  unlockPageScroll("auth");
+  if (document.querySelector(".auth-modal")) document.removeEventListener("keydown", handleAuthModalKeydown, true);
   if (!(state.route === "profile-settings" && state.profileSettingsCategory === "profile")) cleanupProfileEditorListeners();
   primeSavedAgeRatings();
   if (state.route !== "profiles" && profileGateLayoutAbortController) { profileGateLayoutAbortController.abort(); profileGateLayoutAbortController = null; }
@@ -1560,7 +1591,6 @@ function renderCurrentRoute() {
   state.watchlistTargets = new Map();
   if (state.route !== "player") stopPlayerProgressPolling();
   if (state.route !== "player" && party.code && !party.following && !state.pendingWatch) partyLeave();
-  if (state.route !== "msearch" && !document.querySelector(".seven-intro") && document.documentElement.style.overflow === "hidden") document.documentElement.style.overflow = "";
   if (state.route === "onboarding" && state.user) return renderOnboarding();
   if (state.route === "profiles" && state.account) return renderProfileGate();
   if (state.route === "account" && state.user) return renderAccount();
@@ -2067,7 +2097,52 @@ let titlePageResizeBound = false;
 function updateTitlePageSizing() { document.querySelectorAll(".title-related-grid").forEach(grid => grid.style.setProperty("--title-card-count", cardsPerView())); document.querySelectorAll(".title-cast-rail").forEach(rail => { const track = rail.querySelector(".title-cast-track"); if (!track) return; rail.dataset.leftFade = String(track.scrollLeft > 1); rail.dataset.rightFade = String(track.scrollLeft + track.clientWidth < track.scrollWidth - 1); rail.querySelector(".title-cast-prev").disabled = track.scrollLeft <= 1; rail.querySelector(".title-cast-next").disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1; }); }
 function titlePageSharedBindings(type, item) { bindCommon(); titleSynopsisOverflow(); if (!titlePageResizeBound) { window.addEventListener("resize", updateTitlePageSizing, { passive:true }); titlePageResizeBound = true; } document.querySelectorAll("[data-title-show-more]").forEach(button => button.onclick = () => { titleRelatedVisible.set(button.dataset.titleShowMore, (titleRelatedVisible.get(button.dataset.titleShowMore) || 6) + 6); type === "movie" ? renderMovie() : renderSeries(); }); document.querySelectorAll(".title-cast-rail").forEach(rail => { const track = rail.querySelector(".title-cast-track"), update = () => { rail.dataset.leftFade = String(track.scrollLeft > 1); rail.dataset.rightFade = String(track.scrollLeft + track.clientWidth < track.scrollWidth - 1); rail.querySelector(".title-cast-prev").disabled = track.scrollLeft <= 1; rail.querySelector(".title-cast-next").disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1; }; update(); track.addEventListener("scroll", update, { passive:true }); rail.querySelector(".title-cast-prev").onclick = () => track.scrollBy({ left:-track.clientWidth * .82, behavior:"smooth" }); rail.querySelector(".title-cast-next").onclick = () => track.scrollBy({ left:track.clientWidth * .82, behavior:"smooth" }); }); updateTitlePageSizing(); document.querySelector("[data-toggle-my-list]")?.addEventListener("click", () => toggleMyList(item)); document.querySelector("[data-trailer]")?.addEventListener("click", showTrailer); document.querySelector("[data-hide-title]")?.addEventListener("click", () => hideTitle(item)); document.querySelector("[data-like-title]")?.addEventListener("click", () => likeTitle(item)); document.querySelector("[data-share-title]")?.addEventListener("click", () => shareTitle(item)); }
 function titleSeasonMenuMarkup(seasons) { return seasons.map(season => `<button type="button" role="menuitemradio" aria-checked="${Number(season.season_number) === Number(state.selectedSeason)}" data-season-option="${Number(season.season_number)}">Season ${Number(season.season_number)}</button>`).join(""); }
-function openSeasonMenu(trigger, seasons) { closeTitleMenus(); const seriesId = Number(state.series?.id), layer = document.createElement("div"); layer.className = "title-portal-layer season-portal-layer"; layer.innerHTML = `<div class="title-portal-scrim" data-portal-close></div><div class="title-season-menu" role="menu" aria-label="Choose season">${titleSeasonMenuMarkup(seasons)}</div>`; document.body.append(layer); const rect = trigger.getBoundingClientRect(), menu = layer.querySelector(".title-season-menu"), mobile = matchMedia("(max-width: 650px)").matches; if (!mobile) { menu.style.position = "fixed"; menu.style.top = `${Math.min(rect.bottom + 8, innerHeight - menu.offsetHeight - 12)}px`; menu.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - menu.offsetWidth - 12))}px`; } const close = () => { layer.remove(); trigger.setAttribute("aria-expanded", "false"); if (trigger.isConnected) trigger.focus(); }; trigger.setAttribute("aria-expanded", "true"); layer.addEventListener("click", async event => { if (event.target.closest("[data-portal-close]")) { close(); return; } const option = event.target.closest("[data-season-option]"); if (!option) return; state.selectedSeason = Number(option.dataset.seasonOption); close(); await loadEpisodes(); if (state.route === "series" && Number(state.series?.id) === seriesId) renderSeries(); }); layer.addEventListener("keydown", event => { const buttons = [...menu.querySelectorAll("button")]; if (event.key === "Escape") { event.preventDefault(); close(); } else if (event.key === "Tab" && buttons.length) { const first = buttons[0], last = buttons[buttons.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } } }); menu.querySelector("button[aria-checked='true']")?.focus(); }
+let activeSeasonMenu = null;
+function closeSeasonMenu(restoreFocus = false) {
+  if (!activeSeasonMenu) return;
+  const { layer, trigger } = activeSeasonMenu;
+  activeSeasonMenu = null;
+  layer.remove();
+  trigger?.setAttribute("aria-expanded", "false");
+  if (restoreFocus && trigger?.isConnected) trigger.focus();
+}
+function closeTitleOverlays(restoreFocus = false) { closeTitleMenus(restoreFocus); closeSeasonMenu(restoreFocus); }
+function openSeasonMenu(trigger, seasons) {
+  closeTitleOverlays();
+  const seriesId = Number(state.series?.id), layer = document.createElement("div");
+  layer.className = "title-portal-layer season-portal-layer";
+  layer.innerHTML = `<div class="title-portal-scrim" data-portal-close></div><div class="title-season-menu" role="menu" aria-label="Choose season">${titleSeasonMenuMarkup(seasons)}</div>`;
+  document.body.append(layer);
+  const rect = trigger.getBoundingClientRect(), menu = layer.querySelector(".title-season-menu"), mobile = matchMedia("(max-width: 650px)").matches;
+  if (!mobile) { menu.style.position = "fixed"; menu.style.top = `${Math.min(rect.bottom + 8, innerHeight - menu.offsetHeight - 12)}px`; menu.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - menu.offsetWidth - 12))}px`; }
+  const close = (restoreFocus = true) => {
+    if (activeSeasonMenu?.layer === layer) activeSeasonMenu = null;
+    layer.remove();
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus && trigger.isConnected) trigger.focus();
+  };
+  activeSeasonMenu = { layer, trigger };
+  trigger.setAttribute("aria-expanded", "true");
+  layer.addEventListener("click", async event => {
+    if (event.target.closest("[data-portal-close]")) { close(); return; }
+    const option = event.target.closest("[data-season-option]");
+    if (!option) return;
+    state.selectedSeason = Number(option.dataset.seasonOption);
+    close();
+    await loadEpisodes();
+    if (state.route === "series" && Number(state.series?.id) === seriesId) renderSeries();
+  });
+  layer.addEventListener("keydown", event => {
+    const buttons = [...menu.querySelectorAll("button")];
+    if (event.key === "Escape") { event.preventDefault(); close(); }
+    else if (event.key === "Tab" && buttons.length) {
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+  menu.querySelector("button[aria-checked='true']")?.focus();
+}
 function bindSeriesTitlePage(series) { const seasons = (series.seasons || []).filter(season => season.season_number > 0); document.querySelectorAll("[data-series-season]").forEach(button => button.onclick = async () => { state.selectedSeason = Number(button.dataset.seriesSeason); await loadEpisodes(); renderSeries(); document.querySelector('[data-series-season][aria-current="true"]')?.scrollIntoView({ block:"nearest", inline:"nearest" }); }); const picker = document.querySelector("[data-season-picker]"); if (picker) picker.onclick = () => openSeasonMenu(picker, seasons); document.querySelectorAll("[data-play-episode]").forEach(button => button.onclick = () => playEpisode(Number(button.dataset.playEpisode), false)); document.querySelectorAll("[data-toggle-episode]").forEach(button => button.onclick = () => { const episode = (state.episodes?.episodes || []).find(value => Number(value.episode_number) === Number(button.dataset.toggleEpisode)); if (episode) setEpisodeStatus(episode, !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })); }); document.querySelectorAll("[data-play-series]").forEach(button => button.onclick = () => playSeriesEpisode(Number(button.dataset.season), Number(button.dataset.episode), false)); document.querySelector("[data-play-up-next]")?.addEventListener("click", button => playSeriesEpisode(Number(button.currentTarget.dataset.season), Number(button.currentTarget.dataset.episode), button.currentTarget.dataset.resume === "true")); document.querySelector("[data-resume-series]")?.addEventListener("click", () => resumeSeries(seriesTracking(series).resume)); }
 function creditType(credit) { return credit.media_type === "movie" || credit.title ? "movie" : "tv"; }
 function creditYear(credit) { return (credit.release_date || credit.first_air_date || "").slice(0, 4); }
@@ -2244,16 +2319,17 @@ function savedStart(item) { const key=watchKey(item);if(!key)return 0;try { cons
 function timeLabel(seconds) { const minutes = Math.floor(seconds / 60), remainder = String(seconds % 60).padStart(2, "0"); return `${minutes}:${remainder}`; }
 function resumeAction(item, attribute) { const seconds = savedStart(item); return seconds ? `<button class="secondary resume-action" ${attribute}><b>↻</b> Resume from ${timeLabel(seconds)}</button>` : ""; }
 async function playSeriesEpisode(season, episode, resume = false) { if (Number(state.selectedSeason) !== Number(season)) { state.selectedSeason = Number(season); await loadEpisodes(); } playEpisode(Number(episode), resume); }
-function playEpisode(number, resume = false) { if (!activeProfileId()) { state.route="profiles"; render(); return; } const episode = (state.episodes.episodes || []).find(x => x.episode_number === number) || {}, key = { type:"tv", id:state.series.id, season:state.selectedSeason, episode:number }, previous = state.player; state.pendingEpisodeCompletion = isDirectNextEpisode(previous, key) && playbackProgressPercent(savedProgress(previous)) >= PREVIOUS_EPISODE_WATCHED_PERCENT ? { ...previous } : null; state.player = { ...key, title:episode.name || titleOf(state.series), overview:episode.overview || state.series.overview, posterPath:state.series.poster_path || episode.still_path, genreIds:(state.series.genres || []).map(genre => genre.id), startAt:resume ? savedStart(key) : 0 }; state.route = "player"; partyHostTitleChanged(); render(); scrollToTop(); }
+function playEpisode(number, resume = false) { if (!activeProfileId()) { state.route="profiles"; render(); return; } const episode = (state.episodes.episodes || []).find(x => x.episode_number === number) || {}, key = { type:"tv", id:state.series.id, season:state.selectedSeason, episode:number }, previous = state.player; state.pendingEpisodeCompletion = isDirectNextEpisode(previous, key) && playbackProgressPercent(savedProgress(previous)) >= PREVIOUS_EPISODE_WATCHED_PERCENT ? { ...previous } : null; state.player = { ...key, title:episode.name || titleOf(state.series), overview:episode.overview || state.series.overview, posterPath:state.series.poster_path || episode.still_path, genreIds:(state.series.genres || []).map(genre => genre.id), startAt:resume ? savedStart(key) : 0 }; lastPlayerProgress = null; state.route = "player"; partyHostTitleChanged(); render(); scrollToTop(); }
 function playerURL(item, progress = 0) {
   const provider = selectedPlayerProvider();
+  const autoplayNext = currentPreferences().autoplayNext === true;
   const season = item.season || 1, episode = item.episode || 1, start = Math.max(0, Math.floor(progress) || 0);
   if (provider === "vidfast") {
     const base = item.type === "movie" ? `movie/${item.id}` : `tv/${item.id}/${season}/${episode}`;
-    return `https://vidfast.vc/${base}?autoPlay=true&autoNext=true&nextButton=true&theme=b20710&hideServerControls=false${start ? `&startAt=${start}` : ""}`;
+    return `https://vidfast.vc/${base}?autoPlay=true&autoNext=${autoplayNext}&nextButton=true&theme=b20710&hideServerControls=false${start ? `&startAt=${start}` : ""}`;
   }
   if (provider === "cinesrc") {
-    const params = new URLSearchParams({ autoplay:"true", autonext:"true", autoskip:"false", color:"#b20710" });
+    const params = new URLSearchParams({ autoplay:"true", autonext:String(autoplayNext), autoskip:"false", color:"#b20710" });
     if (item.type === "tv") { params.set("s", String(season)); params.set("e", String(episode)); }
     if (start) { params.set("t", String(start)); params.set("continueprompt", "false"); }
     return `https://cinesrc.st/embed/${item.type === "movie" ? `movie/${item.id}` : `tv/${item.id}`}?${params}`;
@@ -2266,6 +2342,7 @@ function playerURL(item, progress = 0) {
 function nextPlayerEpisode(item) { if (item.type !== "tv" || Number(state.series?.id) !== Number(item.id) || Number(state.selectedSeason) !== Number(item.season)) return null; return (state.episodes?.episodes || []).filter(episode => Number(episode.episode_number) > Number(item.episode)).sort((a, b) => Number(a.episode_number) - Number(b.episode_number))[0] || null; }
 const cineSrcPoll = { timer:null, currentTime:null, duration:null };
 let playerEpisodeContextRequest = 0;
+let lastPlayerProgress = null;
 function stopPlayerProgressPolling() { clearInterval(cineSrcPoll.timer); cineSrcPoll.timer = null; cineSrcPoll.currentTime = null; cineSrcPoll.duration = null; }
 function sendPlayerCommand(provider, command, value = null) {
   const frame = document.querySelector("iframe.player"), target = window.SEVENPlayerSecurity?.playerCommandFrame(provider);
@@ -2348,7 +2425,7 @@ function renderMSearch() {
   viewport?.addEventListener("resize", alignViewport);
   viewport?.addEventListener("scroll", alignViewport);
   alignViewport();
-  document.documentElement.style.overflow = "hidden";
+  lockPageScroll("msearch");
   const renderIdle = () => {
     const trending = view.trending?.filter(contentAllowed);
     body.innerHTML = `<h2 class="msearch-title">${t("Top searches")}</h2><div class="msearch-top">${!trending ? Array.from({ length: 8 }, () => `<div class="msearch-top-item"><div class="skeleton" style="aspect-ratio:16/9"></div></div>`).join("") : trending.length ? trending.map((item, index) => `<button class="msearch-top-item" data-open="${item.type}:${item.id}"><img src="${item.backdrop_path ? TMDB_IMAGE + item.backdrop_path : posterOf(item)}" alt="" loading="lazy"><b>${index + 1}</b><span>${escapeHTML(titleOf(item))}</span></button>`).join("") : `<p class="msearch-empty">Nothing to show yet.</p>`}</div>`;
@@ -2481,6 +2558,7 @@ async function syncNativePlayerEpisode(change) {
   const oldEpisode = { ...previous };
   state.pendingEpisodeCompletion = isDirectNextEpisode(oldEpisode, { ...previous, season, episode }) && playbackProgressPercent(savedProgress(oldEpisode)) >= PREVIOUS_EPISODE_WATCHED_PERCENT ? oldEpisode : null;
   state.player = { ...previous, season, episode, title:`Episode ${episode}`, startAt:0 };
+  lastPlayerProgress = null;
   state.selectedSeason = season;
   partyHostTitleChanged();
   syncPlayerEpisodeDisplay();
@@ -3483,14 +3561,13 @@ function renderWatchlist() {
 function openWatchlist() { state.watchlistReturn = state.route; state.route = "watchlist"; scrollToTop(); render(); }
 function openHistoryItem(key) { const profileId=activeProfileId();if(!profileId||!String(key).startsWith(`seven-progress-${profileId}-`)){if(!profileId){state.route="profiles";render();}return;}const saved = JSON.parse(localStorage.getItem(key) || "{}"), item = { type:saved.type, id:Number(saved.id), season:Number(saved.season) || undefined, episode:Number(saved.episode) || undefined, title:saved.title, overview:"", posterPath:saved.posterPath, genreIds:saved.genreIds || [], startAt:savedStart(saved) }; if (!item.type || !item.id) return; state.player = item; state.route = "player"; render(); scrollToTop(); }
 async function removeHistoryItem(key) { const profileId=activeProfileId();if(!profileId||!String(key).startsWith(`seven-progress-${profileId}-`)){if(!profileId){state.route="profiles";render();}return;}localStorage.removeItem(key); forgetAccountProgress(key); if (state.session) try { await localAPI(`/api/account/progress?key=${encodeURIComponent(key)}`, { method:"DELETE", headers:authorizedHeaders() }); } catch {} renderHistory(); }
-let authReturnFocus = null, authBodyOverflow = "", authRootOverflow = "", authScrollY = 0;
+let authReturnFocus = null, authScrollY = 0;
 function closeAuthModal() {
   const modal = document.querySelector(".auth-modal");
   if (!modal || document.querySelector("#auth-form")?.getAttribute("aria-busy") === "true") return;
   document.removeEventListener("keydown", handleAuthModalKeydown, true);
   modal.remove();
-  document.body.style.overflow = authBodyOverflow;
-  document.documentElement.style.overflow = authRootOverflow;
+  unlockPageScroll("auth");
   window.scrollTo(0, authScrollY);
   const target = authReturnFocus;
   authReturnFocus = null;
@@ -3513,11 +3590,8 @@ function showAuth(mode = "login", message = "", email = "") {
   if (!existing) {
     document.querySelector(".modal")?.remove();
     authReturnFocus = document.activeElement;
-    authBodyOverflow = document.body.style.overflow;
-    authRootOverflow = document.documentElement.style.overflow;
     authScrollY = window.scrollY;
-    document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
+    lockPageScroll("auth");
     document.addEventListener("keydown", handleAuthModalKeydown, true);
   }
   const create = mode === "signup";
@@ -4529,6 +4603,7 @@ function recordPlaybackEvent(data) {
   if (!duration) return;
   const contentKey = state.player && watchKey(state.player);
   if (!contentKey) { state.route="profiles"; render(); return; }
+  lastPlayerProgress = { key:contentKey, event:String(data.event || ""), currentTime, duration, at:Date.now() };
   samplePlaybackWatchTime(currentTime);
   if (party.role !== "guest") {
     party.lastHostTime = currentTime;
@@ -4587,8 +4662,11 @@ window.addEventListener("message", async event => {
   const security = window.SEVENPlayerSecurity, playerEvent = { origin:event.origin, source:event.source, data:payload }, control = security?.normalizePlayerControlEvent(payload, provider);
   if (control && security?.isTrustedPlayerControlMessage(playerEvent, iframe, provider)) partyPlayerControl(control);
   const episodeChange = security?.normalizePlayerEpisodeChange(payload), trustedEpisodeChange = security?.isTrustedPlayerEpisodeChange(playerEvent, iframe, provider);
+  const currentPlaybackKey = state.player && watchKey(state.player);
+  const recentProgress = lastPlayerProgress?.key === currentPlaybackKey ? lastPlayerProgress : null;
+  const adoptEpisodeChange = security?.shouldAdoptPlayerEpisodeChange(episodeChange, { autoplayNext: currentPreferences().autoplayNext === true, lastProgress: recentProgress, now: Date.now() });
   const normalized = security?.normalizePlayerEvent(payload);
-  if (trustedEpisodeChange && episodeChange) {
+  if (trustedEpisodeChange && episodeChange && adoptEpisodeChange) {
     if (normalized) { try { await syncNativePlayerEpisode(episodeChange); } catch { /* Progress still syncs if episode metadata lookup fails. */ } }
     else { void syncNativePlayerEpisode(episodeChange).catch(() => {}); return; }
   }
@@ -4599,7 +4677,7 @@ if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.
   // Never reload on controllerchange: that restarted the startup ident over
   // the already-rendered Home/auth screen and could cut the first ident short.
-  navigator.serviceWorker.register("service-worker.js?v=486", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
+  navigator.serviceWorker.register("service-worker.js?v=489", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
 }
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); deferredInstallPrompt = event; });
 window.addEventListener("resize", () => {
@@ -4648,7 +4726,7 @@ document.addEventListener("click", event => {
 }, true);
 let activeTitleMenu = null;
 function closeTitleMenus(restoreFocus = false) { if (!activeTitleMenu) return; const { trigger, menu, placeholder, layer } = activeTitleMenu; trigger?.setAttribute("aria-expanded", "false"); menu.hidden = true; if (placeholder?.parentNode) placeholder.parentNode.insertBefore(menu, placeholder.nextSibling); layer.remove(); activeTitleMenu = null; if (restoreFocus && trigger?.isConnected) trigger.focus(); }
-function openTitleMenu(trigger) { const menu = trigger.parentElement?.querySelector(".title-more-menu"), placeholder = trigger.parentElement?.querySelector(".title-menu-placeholder"); if (!menu || !placeholder) return; closeTitleMenus(); const layer = document.createElement("div"); layer.className = "title-portal-layer title-more-portal"; layer.innerHTML = '<div class="title-portal-scrim" data-title-menu-dismiss></div>'; document.body.append(layer); menu.hidden = false; layer.append(menu); trigger.setAttribute("aria-expanded", "true"); const mobile = matchMedia("(max-width: 650px)").matches, rect = trigger.getBoundingClientRect(); if (mobile) { menu.dataset.presentation = "sheet"; } else { menu.dataset.presentation = "popover"; const width = menu.offsetWidth, height = menu.offsetHeight, left = Math.max(12, Math.min(rect.right - width, innerWidth - width - 12)); menu.style.left = `${left}px`; if (rect.bottom + height + 8 <= innerHeight - 12) { menu.style.top = `${rect.bottom + 8}px`; menu.style.bottom = "auto"; menu.dataset.placement = "bottom"; } else { menu.style.top = "auto"; menu.style.bottom = `${Math.max(12, innerHeight - rect.top + 8)}px`; menu.dataset.placement = "top"; } } activeTitleMenu = { trigger, menu, placeholder, layer }; menu.querySelector("button:not(:disabled)")?.focus(); }
+function openTitleMenu(trigger) { const menu = trigger.parentElement?.querySelector(".title-more-menu"), placeholder = trigger.parentElement?.querySelector(".title-menu-placeholder"); if (!menu || !placeholder) return; closeTitleOverlays(); const layer = document.createElement("div"); layer.className = "title-portal-layer title-more-portal"; layer.innerHTML = '<div class="title-portal-scrim" data-title-menu-dismiss></div>'; document.body.append(layer); menu.hidden = false; layer.append(menu); trigger.setAttribute("aria-expanded", "true"); const mobile = matchMedia("(max-width: 650px)").matches, rect = trigger.getBoundingClientRect(); if (mobile) { menu.dataset.presentation = "sheet"; } else { menu.dataset.presentation = "popover"; const width = menu.offsetWidth, height = menu.offsetHeight, left = Math.max(12, Math.min(rect.right - width, innerWidth - width - 12)); menu.style.left = `${left}px`; if (rect.bottom + height + 8 <= innerHeight - 12) { menu.style.top = `${rect.bottom + 8}px`; menu.style.bottom = "auto"; menu.dataset.placement = "bottom"; } else { menu.style.top = "auto"; menu.style.bottom = `${Math.max(12, innerHeight - rect.top + 8)}px`; menu.dataset.placement = "top"; } } activeTitleMenu = { trigger, menu, placeholder, layer }; menu.querySelector("button:not(:disabled)")?.focus(); }
 document.addEventListener("click", event => {
   const trigger = event.target?.closest?.("[data-title-more]");
   if (trigger) { if (trigger.getAttribute("aria-expanded") === "true") closeTitleMenus(); else openTitleMenu(trigger); return; }

@@ -51,7 +51,9 @@
     const type = String(payload.type || "");
     if (type === "cinesrc:nextepisode") {
       const season = episodeNumber(payload.season, 0, 100), episode = episodeNumber(payload.episode, 1, 1000);
-      return season == null || episode == null ? null : { season, episode, internalNavigation:payload.internalNavigation !== false, source:"cinesrc" };
+      if (season == null || episode == null) return null;
+      const explicit = payload.source === "button" || payload.internalNavigation === false;
+      return { season, episode, internalNavigation:payload.internalNavigation !== false, source:"cinesrc", explicit };
     }
     if (type !== "PLAYER_EVENT" && type !== "MEDIA_DATA") return null;
     const data = payload.data;
@@ -64,9 +66,11 @@
       const rawId = info.tmdbId ?? info.tmdb_id ?? info.tmdb ?? info.id;
       const showId = rawId == null ? null : typeof rawId === "number" ? rawId : typeof rawId === "string" && /^\d{1,9}$/.test(rawId) ? Number(rawId) : NaN;
       if (rawId != null && (!Number.isInteger(showId) || showId < 1 || showId > 100000000)) return null;
-      return { season, episode, showId, internalNavigation:true, source:type === "MEDIA_DATA" ? "vidfast-media" : "vidfast" };
+      // Episode metadata is only published after the provider itself has moved
+      // to that episode; provider auto-next is disabled in the player URL.
+      return { season, episode, showId, internalNavigation:true, source:type === "MEDIA_DATA" ? "vidfast-media" : "vidfast", explicit:true };
     }
-    if (type === "PLAYER_EVENT" && ["nextepisode", "episodechange", "episodechanged"].includes(event)) return { next:true, internalNavigation:true, source:"vidfast" };
+    if (type === "PLAYER_EVENT" && ["nextepisode", "episodechange", "episodechanged"].includes(event)) return { next:true, internalNavigation:true, source:"vidfast", explicit:true };
     return null;
   }
   function normalizePlayerControlEvent(payload, provider) {
@@ -112,6 +116,22 @@
       && event?.origin === originFor(provider)
       && validPlayerEvent(normalized);
   }
+  // Only follow an embedded player's episode change when it came from an
+  // explicit control, or when auto-next is enabled and playback really ended.
+  // A provider that announces a new episode mid-playback is ignored.
+  function shouldAdoptPlayerEpisodeChange(change, options = {}) {
+    if (!change) return false;
+    if (change.explicit === true) return true;
+    if (options.autoplayNext !== true) return false;
+    const progress = options.lastProgress;
+    if (!progress || !isFiniteNumber(progress.duration) || progress.duration <= 0) return false;
+    const now = Number.isFinite(options.now) ? options.now : Date.now();
+    if (now - Number(progress.at || 0) > 15000) return false;
+    const currentTime = Number(progress.currentTime);
+    if (!Number.isFinite(currentTime) || currentTime < 0) return false;
+    if (progress.event === "ended") return true;
+    return currentTime >= progress.duration - 5 && currentTime >= progress.duration * 0.98;
+  }
   // CineSrc answers command getters (getCurrentTime, getDuration) with a
   // cinesrc:response postMessage. Validate those replies so the progress poller
   // only consumes numbers from the real player frame.
@@ -124,5 +144,5 @@
     return provider === "cinesrc" || provider === "vidfast" ? originFor(provider) : null;
   }
 
-  return { PROVIDER_ORIGINS, originFor, validPlayerEvent, normalizePlayerEvent, normalizePlayerControlEvent, normalizePlayerEpisodeChange, isTrustedPlayerMessage, isTrustedPlayerControlMessage, isTrustedPlayerEpisodeChange, validPlayerResponse, playerCommandFrame };
+  return { PROVIDER_ORIGINS, originFor, validPlayerEvent, normalizePlayerEvent, normalizePlayerControlEvent, normalizePlayerEpisodeChange, shouldAdoptPlayerEpisodeChange, isTrustedPlayerMessage, isTrustedPlayerControlMessage, isTrustedPlayerEpisodeChange, validPlayerResponse, playerCommandFrame };
 });
