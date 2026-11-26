@@ -1,8 +1,8 @@
-const VERSION = "seven-v489";const DATA_CACHE = "seven-data-v1";
+const VERSION = "seven-v490";const DATA_CACHE = "seven-data-v1";
 const IMAGE_CACHE = "seven-images-v2";
 const SECURITY_SHELL=["password-policy.js?v=1","auth-security.js?v=5","auth-security.css?v=2"];
 const PRIVACY_SHELL=["privacy.html","privacy.js?v=2","privacy.css?v=1","metrics.js?v=2"];
-const SHELL = ["./", "index.html", "SplashSpec.js?v=5", "splash-animation.js?v=7", "splash-boot.js?v=1", "startup-styles.js?v=2", "styles.css?v=235", "auth.css?v=301", "ui.css?v=335", "watch-page.css?v=2", "player-security.js?v=247", "profile-stats.js?v=1", "catalog-browser.js?v=1", "search-engine.js?v=1", "recommendations.js?v=1", "series-tracker.js?v=1", "progress-tools.js?v=1", "series-tracker-ui.js?v=5", "progress-ui.js?v=2", "devices.js?v=3", "title-discovery.js?v=1", "title-discovery-ui.js?v=2", "title-discovery.css?v=3", "hero-spotlight.js?v=10", "hero-spotlight.css?v=2", "age-ratings.js?v=1", "age-ratings.css?v=1", "settings-sync.js?v=1", "settings-sync-ui.js?v=5", "settings-sync.css?v=1", "undo-actions.js?v=1", "undo-actions.css?v=1", "settings-ui.js?v=7", "settings-ui.css?v=10", "app.js?v=487", "manifest.webmanifest", "icon.svg", "assets/seven-logo-red.png", "assets/seven-logo-red-download.webp", "assets/icons/google-g.svg", "assets/icons/discord-symbol.svg", "assets/avatars/red-panda.webp", "assets/avatars/astronaut.webp", "assets/avatars/black-cat.webp", "assets/avatars/dino.webp", "assets/avatars/duck.webp", "assets/avatars/robot.webp", "assets/avatars/raccoon.webp", "assets/avatars/bear-cub.webp", "assets/avatars/hedgehog.webp", "assets/avatars/wolf-pup.webp", "assets/poster-placeholder.svg", "assets/still-placeholder.svg", "assets/profile-placeholder.svg"];
+const SHELL = ["./", "index.html", "SplashSpec.js?v=5", "splash-animation.js?v=7", "splash-boot.js?v=1", "startup-styles.js?v=2", "styles.css?v=235", "auth.css?v=301", "ui.css?v=335", "watch-page.css?v=2", "player-security.js?v=247", "profile-stats.js?v=1", "catalog-browser.js?v=1", "search-engine.js?v=1", "recommendations.js?v=1", "series-tracker.js?v=1", "progress-tools.js?v=1", "series-tracker-ui.js?v=5", "progress-ui.js?v=2", "devices.js?v=3", "title-discovery.js?v=1", "title-discovery-ui.js?v=2", "title-discovery.css?v=3", "hero-spotlight.js?v=10", "hero-spotlight.css?v=2", "age-ratings.js?v=1", "age-ratings.css?v=1", "settings-sync.js?v=1", "settings-sync-ui.js?v=5", "settings-sync.css?v=1", "undo-actions.js?v=1", "undo-actions.css?v=1", "settings-ui.js?v=7", "settings-ui.css?v=10", "app.js?v=488", "manifest.webmanifest", "icon.svg", "assets/seven-logo-red.png", "assets/seven-logo-red-download.webp", "assets/icons/google-g.svg", "assets/icons/discord-symbol.svg", "assets/avatars/red-panda.webp", "assets/avatars/astronaut.webp", "assets/avatars/black-cat.webp", "assets/avatars/dino.webp", "assets/avatars/duck.webp", "assets/avatars/robot.webp", "assets/avatars/raccoon.webp", "assets/avatars/bear-cub.webp", "assets/avatars/hedgehog.webp", "assets/avatars/wolf-pup.webp", "assets/poster-placeholder.svg", "assets/still-placeholder.svg", "assets/profile-placeholder.svg"];
 self.addEventListener("install", event => event.waitUntil(caches.open(VERSION).then(cache => cache.addAll([...SHELL,...SECURITY_SHELL,...PRIVACY_SHELL])).then(() => self.skipWaiting())));
 self.addEventListener("message", event => { if (event.data?.type === "SEVEN_SKIP_WAITING") self.skipWaiting(); });
 self.addEventListener("activate", event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => ![VERSION, DATA_CACHE, IMAGE_CACHE].includes(key)).map(key => caches.delete(key)))).then(() => self.clients.claim())));
@@ -76,8 +76,20 @@ self.addEventListener("fetch", event => {
   // Verification pages must not be saved as navigations or replaced by stale app shells.
   if (["/verify-email", "/verify-email.html", "/oauth-callback.html"].includes(appPath)) { event.respondWith(fetch(event.request, { cache:"no-store" })); return; }
   const appShell = event.request.mode === "navigate" || ["/index.html", "/styles.css", "/auth.css", "/ui.css", "/app.js"].includes(appPath);
-  if (appShell) event.respondWith((async () => {
-    const cached = await caches.match(event.request, { ignoreSearch:true });
+  const versionedAsset = /\.(?:js|css)$/.test(appPath);
+  // Navigations go to the network first so a deployed fix is picked up on the
+  // next reload; the cached shell remains the offline fallback.
+  if (event.request.mode === "navigate") event.respondWith((async () => {
+    try {
+      const response = await fetch(event.request, { cache:"reload" });
+      if (response.ok) { const shellCache = await caches.open(VERSION); await shellCache.put(event.request, response.clone()); }
+      return response;
+    } catch {
+      return await caches.match(event.request, { ignoreSearch:true }) || await caches.match("index.html") || new Response("SEVEN is not available offline yet.", { status:503, headers:{ "Content-Type":"text/plain; charset=utf-8" } });
+    }
+  })());
+  else if (appShell) event.respondWith((async () => {
+    const cached = await caches.match(event.request, { ignoreSearch:!versionedAsset });
     const refresh = fetch(event.request, { cache:"reload" }).then(async response => {
       if (response.ok) {
         const shellCache = await caches.open(VERSION);
@@ -90,7 +102,7 @@ self.addEventListener("fetch", event => {
       return cached;
     }
     const response = await refresh;
-    return response || await caches.match(event.request, { ignoreSearch:true }) || new Response("SEVEN is not available offline yet.", { status:503, headers:{ "Content-Type":"text/plain; charset=utf-8" } });
+    return response || await caches.match(event.request, { ignoreSearch:!versionedAsset }) || new Response("SEVEN is not available offline yet.", { status:503, headers:{ "Content-Type":"text/plain; charset=utf-8" } });
   })());
-  else event.respondWith(caches.match(event.request, { ignoreSearch:true }).then(cached => cached || fetch(event.request)));
+  else event.respondWith(caches.match(event.request, { ignoreSearch:!versionedAsset }).then(cached => cached || fetch(event.request)));
 });

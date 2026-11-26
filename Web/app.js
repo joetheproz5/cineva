@@ -121,6 +121,19 @@ function unlockPageScroll(owner) {
   if (snapshot.root) document.documentElement.style.setProperty("overflow", snapshot.root);
   else document.documentElement.style.removeProperty("overflow");
 }
+// Last-resort recovery for a render that replaced #app while a modal or menu
+// still held the page lock (for example an async title-page refresh).
+function repairPageScrollState() {
+  if (document.querySelector(".modal, .title-portal-layer, .msearch-page, .seven-intro, .screen-time-block")) return;
+  if (document.body.style.getPropertyValue("overflow") === "hidden" || document.documentElement.style.getPropertyValue("overflow") === "hidden") unlockPageScroll();
+  const appScreen = document.getElementById("app");
+  if (appScreen?.hasAttribute("inert") && !document.querySelector(".seven-intro")) {
+    appScreen.removeAttribute("inert");
+    appScreen.removeAttribute("aria-hidden");
+    appScreen.style.removeProperty("pointer-events");
+  }
+}
+window.addEventListener("pageshow", () => requestAnimationFrame(repairPageScrollState));
 const playbackWatch = { sample:null, buffered:0, bufferType:null, accessToken:null, batch:null, sending:false, timer:null };
 const SESSION_KEY = "cineva.supabase.session";
 const SESSION_REFRESH_LOCK = "seven-auth-session-refresh";
@@ -1561,13 +1574,11 @@ function restoreAppNavigation(event) {
   if (!inAppSettingsBack) requestAnimationFrame(() => { window.scrollTo(snapshot.scrollX, snapshot.scrollY); syncHeaderScroll(); });
 }
 window.addEventListener("popstate", restoreAppNavigation);
-function render() { return renderWithSettingsPageTransition(renderCurrentRoute); }
+function render() { const result = renderWithSettingsPageTransition(renderCurrentRoute); setTimeout(repairPageScrollState, 0); return result; }
 function renderCurrentRoute() {
   // Menus and dialogs live outside #app, so a route change must dismiss them
   // explicitly or their scrims keep intercepting touch/wheel input.
-  closeTitleOverlays();
-  if (state.route !== "msearch") unlockPageScroll("msearch");
-  unlockPageScroll("auth");
+  preparePageForRender();
   if (document.querySelector(".auth-modal")) document.removeEventListener("keydown", handleAuthModalKeydown, true);
   if (!(state.route === "profile-settings" && state.profileSettingsCategory === "profile")) cleanupProfileEditorListeners();
   primeSavedAgeRatings();
@@ -2106,7 +2117,18 @@ function closeSeasonMenu(restoreFocus = false) {
   trigger?.setAttribute("aria-expanded", "false");
   if (restoreFocus && trigger?.isConnected) trigger.focus();
 }
-function closeTitleOverlays(restoreFocus = false) { closeTitleMenus(restoreFocus); closeSeasonMenu(restoreFocus); }
+function closeTitleOverlays(restoreFocus = false) {
+  closeTitleMenus(restoreFocus);
+  closeSeasonMenu(restoreFocus);
+  // Safety net for a layer whose owner reference was lost while #app was
+  // replaced by an async refresh.
+  document.querySelectorAll(".title-portal-layer").forEach(layer => layer.remove());
+}
+function preparePageForRender() {
+  closeTitleOverlays();
+  unlockPageScroll("auth");
+  if (state.route !== "msearch") unlockPageScroll("msearch");
+}
 function openSeasonMenu(trigger, seasons) {
   closeTitleOverlays();
   const seriesId = Number(state.series?.id), layer = document.createElement("div");
@@ -2288,6 +2310,7 @@ function renderPerson() {
   bindPersonGridResize();
 }
 function renderMovie() {
+  preparePageForRender();
   const previousHeadingTop = currentTitleHeadingTop();
   if (state.movie?.titleLoading) return renderTitleLoading(state.movie, "movie");
   if (!contentAllowed(state.movie, {directSearch:true})) return renderRestrictedTitle(state.movie);
@@ -2297,6 +2320,7 @@ function renderMovie() {
   titlePageSharedBindings("movie", movie); document.querySelector("[data-play-movie]")?.addEventListener("click", () => playMovieNow(movie)); document.querySelector("[data-resume-movie]")?.addEventListener("click", () => playMovieNow(movie, true));
 }
 function renderSeries() {
+  preparePageForRender();
   const previousHeadingTop = currentTitleHeadingTop();
   if (state.series?.titleLoading) return renderTitleLoading(state.series, "tv");
   if (!contentAllowed(state.series, {directSearch:true})) return renderRestrictedTitle(state.series);
@@ -4677,7 +4701,7 @@ if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.
   // Never reload on controllerchange: that restarted the startup ident over
   // the already-rendered Home/auth screen and could cut the first ident short.
-  navigator.serviceWorker.register("service-worker.js?v=489", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
+  navigator.serviceWorker.register("service-worker.js?v=490", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
 }
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); deferredInstallPrompt = event; });
 window.addEventListener("resize", () => {

@@ -30,7 +30,10 @@ test("the scroll lock only restores page overflow after the last owner leaves", 
     };
   };
   const bodyStyle = makeStyle(), rootStyle = makeStyle();
-  const context = { document:{ body:{ style:bodyStyle }, documentElement:{ style:rootStyle } } };
+  const context = {
+    window:{ addEventListener() {} },
+    document:{ body:{ style:bodyStyle }, documentElement:{ style:rootStyle }, querySelector() { return null; }, getElementById() { return null; } }
+  };
   vm.createContext(context);
   vm.runInContext(`${app.slice(start, end)}
     var results = [];
@@ -46,8 +49,12 @@ test("the scroll lock only restores page overflow after the last owner leaves", 
     results.push(document.documentElement.style.value("overflow"));
     unlockPageScroll("auth");
     results.push(document.documentElement.style.value("overflow"));
+    lockPageScroll("auth");
+    repairPageScrollState();
+    results.push(document.documentElement.style.value("overflow"));
+    results.push(document.body.style.value("overflow"));
   `, context);
-  assert.deepEqual([...context.results], ["hidden", "hidden", "", "", "hidden", ""]);
+  assert.deepEqual([...context.results], ["hidden", "hidden", "", "", "hidden", "", "", ""]);
 });
 
 test("dialogs and mobile search release their lock on every exit path", () => {
@@ -56,13 +63,18 @@ test("dialogs and mobile search release their lock on every exit path", () => {
   assert.match(app, /unlockPageScroll\("auth"\)/);
   assert.match(app, /if \(state\.route !== "msearch"\) unlockPageScroll\("msearch"\)/);
   assert.match(app, /function closeAuthModal\(\)[\s\S]*?unlockPageScroll\("auth"\)/);
+  assert.match(app, /function preparePageForRender\(\)/);
+  assert.match(app, /function renderSeries\(\) \{\s*preparePageForRender\(\)/);
+  assert.match(app, /function renderMovie\(\) \{\s*preparePageForRender\(\)/);
+  assert.match(app, /setTimeout\(repairPageScrollState, 0\)/);
 });
 
 test("title overlays are closed and removed when a route renders", () => {
   const start = app.indexOf("function renderCurrentRoute()");
   assert.notEqual(start, -1);
   const routeStart = app.slice(start, start + 900);
-  assert.match(routeStart, /closeTitleOverlays\(\)/);
+  assert.match(routeStart, /preparePageForRender\(\)/);
+  assert.match(app, /function preparePageForRender\(\) \{\s*closeTitleOverlays\(\);/);
   assert.match(app, /let activeSeasonMenu = null/);
   assert.match(app, /function closeSeasonMenu\(restoreFocus = false\)/);
   assert.match(app, /function closeTitleOverlays\(restoreFocus = false\)/);
