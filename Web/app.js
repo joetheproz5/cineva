@@ -2353,7 +2353,10 @@ function playerURL(item, progress = 0) {
     return `https://vidfast.vc/${base}?autoPlay=true&autoNext=${autoplayNext}&nextButton=true&theme=b20710&hideServerControls=false${start ? `&startAt=${start}` : ""}`;
   }
   if (provider === "cinesrc") {
-    const params = new URLSearchParams({ autoplay:"true", autonext:String(autoplayNext), autoskip:"false", color:"#b20710" });
+    // CineSrc's own auto-next also fires from its intro/outro segment data and
+    // can advance at the start of an episode. SEVEN only follows explicit
+    // CineSrc controls; the provider is never allowed to auto-advance.
+    const params = new URLSearchParams({ autoplay:"true", autonext:"false", autoskip:"false", color:"#b20710" });
     if (item.type === "tv") { params.set("s", String(season)); params.set("e", String(episode)); }
     if (start) { params.set("t", String(start)); params.set("continueprompt", "false"); }
     return `https://cinesrc.st/embed/${item.type === "movie" ? `movie/${item.id}` : `tv/${item.id}`}?${params}`;
@@ -4701,7 +4704,7 @@ if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.
   // Never reload on controllerchange: that restarted the startup ident over
   // the already-rendered Home/auth screen and could cut the first ident short.
-  navigator.serviceWorker.register("service-worker.js?v=492", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
+  navigator.serviceWorker.register("service-worker.js?v=493", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
 }
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); deferredInstallPrompt = event; });
 window.addEventListener("resize", () => {

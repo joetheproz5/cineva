@@ -63,6 +63,10 @@ test("CineSrc native next-episode messages expose validated episode coordinates"
   assert.equal(security.isTrustedPlayerEpisodeChange({ origin:"https://attacker.invalid", source:iframe.contentWindow, data:message }, iframe, "cinesrc"), false);
   assert.equal(security.normalizePlayerEpisodeChange({ ...message, episode:"next" }), null);
   assert.equal(security.normalizePlayerEpisodeChange({ type:"cinesrc:nextepisode", season:5, episode:2, internalNavigation:true }).explicit, false);
+  for (const source of ["episode-selector", "up-next"]) {
+    assert.equal(security.normalizePlayerEpisodeChange({ type:"cinesrc:nextepisode", season:5, episode:2, internalNavigation:true, source }).explicit, true);
+  }
+  assert.equal(security.normalizePlayerEpisodeChange({ type:"cinesrc:nextepisode", season:5, episode:2, internalNavigation:true, source:"auto" }).explicit, false);
 });
 
 test("provider episode changes are only adopted on an explicit control or a validated end", () => {

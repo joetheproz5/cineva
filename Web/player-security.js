@@ -52,7 +52,7 @@
     if (type === "cinesrc:nextepisode") {
       const season = episodeNumber(payload.season, 0, 100), episode = episodeNumber(payload.episode, 1, 1000);
       if (season == null || episode == null) return null;
-      const explicit = payload.source === "button" || payload.internalNavigation === false;
+      const explicit = ["button", "up-next", "episode-selector"].includes(payload.source) || payload.internalNavigation === false;
       return { season, episode, internalNavigation:payload.internalNavigation !== false, source:"cinesrc", explicit };
     }
     if (type !== "PLAYER_EVENT" && type !== "MEDIA_DATA") return null;

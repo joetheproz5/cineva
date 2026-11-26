@@ -30,11 +30,11 @@ test("CineSrc is the default provider and unknown settings fall back to it", () 
   assert.match(url, /^https:\/\/cinesrc\.st\/embed\/movie\/550\?/);
 });
 
-test("CineSrc embeds use TMDB routes, the auto-next preference, resume, and brand color", () => {
+test("CineSrc embeds use TMDB routes, explicit-only next, resume, and brand color", () => {
   const movie = new URL(buildURLFor("cinesrc", { type:"movie", id:550 }, 1712));
   assert.equal(`${movie.origin}${movie.pathname}`, "https://cinesrc.st/embed/movie/550");
   assert.equal(movie.searchParams.get("autoplay"), "true");
-  assert.equal(movie.searchParams.get("autonext"), "true");
+  assert.equal(movie.searchParams.get("autonext"), "false", "CineSrc must never auto-advance from its own intro/outro data");
   assert.equal(movie.searchParams.get("t"), "1712");
   assert.equal(movie.searchParams.get("continueprompt"), "false");
   const show = new URL(buildURLFor("cinesrc", { type:"tv", id:71712, season:4, episode:2 }, 0));
@@ -42,6 +42,8 @@ test("CineSrc embeds use TMDB routes, the auto-next preference, resume, and bran
   assert.equal(show.searchParams.get("s"), "4");
   assert.equal(show.searchParams.get("e"), "2");
   assert.equal(show.searchParams.get("autoskip"), "false", "CineSrc should show its native manual Skip Intro control when timing data exists");
+  const optedIn = new URL(buildURLFor("cinesrc", { type:"tv", id:71712, season:4, episode:2 }, 0, true));
+  assert.equal(optedIn.searchParams.get("autonext"), "false", "the preference must not re-enable CineSrc's unreliable auto-next");
 });
 
 test("the player does not add a page-level skip overlay over CineSrc's native controls", () => {
@@ -59,10 +61,8 @@ test("VidFast embeds enable autoPlay, the auto-next preference, theme, and start
   assert.equal(show.searchParams.has("startAt"), false);
 });
 
-test("disabling autoplay next disables provider-side auto-next and defaults off", () => {
+test("disabling autoplay next disables VidFast provider-side auto-next", () => {
   assert.match(source, /DEFAULT_PREFERENCES = \{ autoplayNext:false/);
-  const cinesrc = new URL(buildURLFor("cinesrc", { type:"tv", id:71712, season:4, episode:2 }, 0, false));
-  assert.equal(cinesrc.searchParams.get("autonext"), "false");
   const vidfast = new URL(buildURLFor("vidfast", { type:"tv", id:71712, season:4, episode:2 }, 0, false));
   assert.equal(vidfast.searchParams.get("autoNext"), "false");
 });
