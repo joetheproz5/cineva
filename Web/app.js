@@ -1932,8 +1932,8 @@ function newEpisodeRail(items) {
 }
 function card(item, rank = 0) { if (!contentAllowed(item)) return ""; return `<article class="card ${rank ? "ranked-card" : ""}"><button class="card-open" data-open="${item.type}:${item.id}" aria-label="More about ${escapeHTML(titleOf(item))}"><span class="poster-wrap"><img src="${posterOf(item)}" alt="" loading="lazy"><span class="card-shade"></span><i>${item.type === "tv" ? "SERIES" : "MOVIE"}</i>${item.vote_average ? `<em class="card-score">★ ${item.vote_average.toFixed(1)}</em>` : ""}<strong class="card-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></strong></span><span class="card-copy ${rank ? "ranked-copy" : ""}">${rank ? `<em class="card-rank" aria-label="Rank ${rank}">${String(rank).padStart(2, "0")}</em>` : ""}<b>${escapeHTML(titleOf(item))}</b><small>${yearOf(item) || "New"} · ${item.type === "tv" ? "Series" : "Movie"}</small></span></button>${watchlistAction(item, "card")}</article>`; }
 function mobileSearchCard(item) { return `<button class="msearch-card" data-open="${item.type}:${item.id}"><span class="msearch-poster"><img src="${posterOf(item)}" alt="" loading="lazy"><i>${item.type === "tv" ? "SERIES" : "MOVIE"}</i>${item.vote_average ? `<em>★ ${item.vote_average.toFixed(1)}</em>` : ""}</span><span class="msearch-copy"><b>${escapeHTML(titleOf(item))}</b><small>${yearOf(item) || "New"} · ${item.type === "tv" ? "Series" : "Movie"}</small></span></button>`; }
-function progressEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return null; } }).filter(Boolean); }
-function historyEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { return { ...JSON.parse(localStorage.getItem(key) || "{}"), key }; } catch { return null; } }).filter(item => item?.title).sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)); }
+function progressEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "null"); return record && typeof record === "object" ? { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) } : null; } catch { return null; } }).filter(Boolean); }
+function historyEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "{}"); return { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) }; } catch { return null; } }).filter(item => item?.title).sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)); }
 function forgetAccountProgress(key) { state.accountProgress = state.accountProgress.filter(item => item.key !== key); }
 function forgetProfileProgress(profileId = activeProfileId()) { if (!profileId) return; const prefix = `seven-progress-${profileId}-`; state.accountProgress = state.accountProgress.filter(item => !item.key?.startsWith(prefix)); }
 function historyDate(value) { const date = new Date(value); return Number.isNaN(date.valueOf()) ? "Watched recently" : `Watched ${date.toLocaleDateString(undefined, { month:"short", day:"numeric" })}`; }
@@ -1952,8 +1952,9 @@ function profileStats() {
   return { ...summary, genres:summary.genres.map(id => GENRES[Number(id)]).filter(Boolean).slice(0, 4) };
 }
 function savedProgress(item) { const key = watchKey(item); if (!key) return {}; try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; } }
-function isWatched(item) { const saved = savedProgress(item); return Boolean(saved.watched) || Number(saved.progress) >= 90; }
-function seriesTracking(series) { const entries = progressEntries().filter(item => item.type === "tv" && Number(item.id) === Number(series.id)), watched = entries.filter(item => item.watched || Number(item.progress) >= 90), latest = [...entries].sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0))[0], resume = latest && !latest.watched && Number(latest.progress) < 90 && Number(latest.duration) > 0 && Number(latest.currentTime) > 0 ? latest : null; return { watched:watched.length, total:Number(series.number_of_episodes) || 0, latest, resume }; }
+function watchedAfterProgress(saved, progress) { return Boolean(saved?.watched) || Number(progress) >= 90; }
+function isWatched(item) { const saved = savedProgress(item); return watchedAfterProgress(saved, playbackProgressPercent(saved)); }
+function seriesTracking(series) { const entries = progressEntries().filter(item => item.type === "tv" && Number(item.id) === Number(series.id)), watched = entries.filter(item => watchedAfterProgress(item, playbackProgressPercent(item))), latest = [...entries].sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0))[0], resume = latest && !watchedAfterProgress(latest, playbackProgressPercent(latest)) && Number(latest.progress) < 90 && Number(latest.duration) > 0 && Number(latest.currentTime) > 0 ? latest : null; return { watched:watched.length, total:Number(series.number_of_episodes) || 0, latest, resume }; }
 function nextEpisodeInSeason(series) { const tracking = seriesTracking(series), episodes = state.episodes?.episodes || []; if (tracking.resume && Number(tracking.resume.season) === Number(state.selectedSeason)) { const index = episodes.findIndex(episode => Number(episode.episode_number) === Number(tracking.resume.episode)); return episodes.slice(index + 1).find(episode => !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })) || null; } return episodes.find(episode => !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })) || null; }
 async function loadSeriesNext(isCurrent = () => true) { const series = state.series; if (!series) return null; try { const tracking = seriesTracking(series), seasons = (series.seasons || []).filter(season => season.season_number > 0).sort((a, b) => a.season_number - b.season_number), selectedSeason = Number(state.selectedSeason), startSeason = Number(tracking.resume?.season || tracking.latest?.season || selectedSeason || seasons[0]?.season_number || 1), queue = seasons.filter(season => season.season_number >= startSeason); for (const season of queue) { if (!isCurrent()) return null; const data = Number(season.season_number) === selectedSeason ? state.episodes : await api(`tv/${series.id}/season/${season.season_number}`), episodes = data?.episodes || [], resumeIndex = tracking.resume && Number(tracking.resume.season) === Number(season.season_number) ? episodes.findIndex(item => Number(item.episode_number) === Number(tracking.resume.episode)) : -1, pool = resumeIndex >= 0 ? episodes.slice(resumeIndex + 1) : episodes, episode = pool.find(item => !isWatched({ type:"tv", id:series.id, season:season.season_number, episode:item.episode_number })); if (episode) { const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); if (isCurrent()) return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; return null; } } } catch { /* Fall back to the current season when episode metadata is unavailable. */ } if (isCurrent()) state.seriesNext = null; return state.seriesNext; }
 async function setEpisodeStatus(episode, watched) {
@@ -1967,7 +1968,7 @@ function continueWatching() {
   const profileId = activeProfileId(); if (!state.session || !profileId) return [];
   const prefix = `seven-progress-${profileId}-`, latest = new Map();
   state.accountProgress.filter(item => item.key?.startsWith(prefix) && item.type && item.id && item.title).sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)).forEach(item => { const key = `${item.type}:${item.id}`; if (!latest.has(key)) latest.set(key, item); });
-  return [...latest.values()].filter(item => contentAllowed(item) && Number(item.duration) > 0 && Number(item.currentTime) >= 5 && Number(item.duration) - Number(item.currentTime) >= 600 && !item.watched && playbackProgressPercent(item) < 90).slice(0, 16);
+  return [...latest.values()].filter(item => contentAllowed(item) && Number(item.duration) > 0 && Number(item.currentTime) >= 5 && Number(item.duration) - Number(item.currentTime) >= 600 && !watchedAfterProgress(item, playbackProgressPercent(item))).slice(0, 16);
 }
 function catalogPoster(type, id) { for (const items of Object.values(state.catalog || {})) { const match = items.find(item => contentType(item) === type && Number(item.id) === Number(id) && item.poster_path); if (match) return match.poster_path; } return null; }
 async function repairContinuePosters(items) {
@@ -1997,7 +1998,7 @@ async function repairContinuePosters(items) {
       image.srcset = [185,342,500].map(size => `${imageBase}/w${size}${imagePath} ${size}w`).join(", ");
       image.src = `${imageBase}/w342${imagePath}`;
     });
-    if (state.session && changed.length) await Promise.allSettled(changed.map(({ storageKey, record }) => localAPI("/api/account/progress", { method:"POST", headers:{ "Content-Type":"application/json", ...authorizedHeaders() }, body:JSON.stringify({ content_key:storageKey, content_type:type, tmdb_id:id, season:record.season || null, episode:record.episode || null, title:record.title || "Untitled", poster_path:posterPath, progress_seconds:Number(record.currentTime) || 0, duration_seconds:Number(record.duration) || 0, is_watched:Boolean(record.watched || Number(record.progress) >= 90), last_watched_at:record.lastWatchedAt || new Date().toISOString() }) })));
+    if (state.session && changed.length) await Promise.allSettled(changed.map(({ storageKey, record }) => localAPI("/api/account/progress", { method:"POST", headers:{ "Content-Type":"application/json", ...authorizedHeaders() }, body:JSON.stringify({ content_key:storageKey, content_type:type, tmdb_id:id, season:record.season || null, episode:record.episode || null, title:record.title || "Untitled", poster_path:posterPath, progress_seconds:Number(record.currentTime) || 0, duration_seconds:Number(record.duration) || 0, is_watched:watchedAfterProgress(record, record.progress || playbackProgressPercent(record)), last_watched_at:record.lastWatchedAt || new Date().toISOString() }) })));
   }));
 }
 function continueRail(items) {
@@ -4563,7 +4564,8 @@ function queueProgressSync(item, currentTime, duration, progress, immediate = fa
   if (!contentKey) return;
   globalThis.window?.SEVENUndo?.begin("progress:"+contentKey);
   if (!state.session) return;
-  const payload = { content_key:contentKey, content_type:item.type, tmdb_id:item.id, season:item.season || null, episode:item.episode || null, title:item.title || "Untitled", poster_path:item.posterPath || null, progress_seconds:currentTime, duration_seconds:duration, is_watched:progress >= 90, last_watched_at:new Date().toISOString() };
+  const isWatched = watchedAfterProgress(savedProgress(item), progress);
+  const payload = { content_key:contentKey, content_type:item.type, tmdb_id:item.id, season:item.season || null, episode:item.episode || null, title:item.title || "Untitled", poster_path:item.posterPath || null, progress_seconds:currentTime, duration_seconds:duration, is_watched:isWatched, last_watched_at:new Date().toISOString() };
   upsertAccountProgress(payload);
   if (immediate) {
     clearTimeout(state.progressTimer); state.pendingProgress = null;
@@ -4643,7 +4645,8 @@ function recordPlaybackEvent(data) {
     else if (data.event === "pause" || data.event === "ended") party.guestPlaying = false;
   }
   const progress = Math.min(100, currentTime / duration * 100);
-  localStorage.setItem(contentKey, JSON.stringify({currentTime,duration,progress,watched:progress >= 90,genreIds:state.player.genreIds || [],type:state.player.type,id:state.player.id,season:state.player.season || null,episode:state.player.episode || null,title:state.player.title,posterPath:state.player.posterPath || null,lastWatchedAt:new Date().toISOString()}));
+  const previousRecord = savedProgress(state.player), watched = watchedAfterProgress(previousRecord, progress);
+  localStorage.setItem(contentKey, JSON.stringify({currentTime,duration,progress,watched,genreIds:state.player.genreIds || [],type:state.player.type,id:state.player.id,season:state.player.season || null,episode:state.player.episode || null,title:state.player.title,posterPath:state.player.posterPath || null,lastWatchedAt:new Date().toISOString()}));
   queueProgressSync(state.player, currentTime, duration, progress);
   const pendingPrevious = state.pendingEpisodeCompletion;
   if (pendingPrevious && shouldConfirmPreviousEpisode(pendingPrevious, state.player, savedProgress(pendingPrevious), progress)) { markEpisodeWatched(pendingPrevious); state.pendingEpisodeCompletion = null; }
@@ -4653,7 +4656,7 @@ function recordPlaybackEvent(data) {
   if (time) time.textContent = `${Math.floor(currentTime)}s of ${Math.floor(duration)}s`;
 }
 function bindPlayerControlLift() { const frame = document.querySelector(".player-frame"); if (!frame) return; let idleTimer; const show = () => { clearTimeout(idleTimer); frame.classList.add("player-controls-active"); }; const deferHide = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => frame.classList.remove("player-controls-active"), 1800); }; frame.addEventListener("pointerenter", show); frame.addEventListener("pointermove", show); frame.addEventListener("pointerleave", deferHide); frame.addEventListener("focusin", show); frame.addEventListener("focusout", deferHide); }
-function markEpisodeWatched(item) { const key=watchKey(item);if(!key)return;const saved = savedProgress(item), duration = Math.max(1, Number(saved.duration) || 0), record = { ...saved, currentTime:duration, duration, progress:100, watched:true, type:item.type, id:item.id, season:item.season || null, episode:item.episode || null, title:saved.title || item.title || "Untitled", posterPath:saved.posterPath || item.posterPath || null, genreIds:saved.genreIds || item.genreIds || [], lastWatchedAt:new Date().toISOString() }; localStorage.setItem(key, JSON.stringify(record)); state.seriesNext = null; queueProgressSync(item, duration, duration, 100, true); }
+function markEpisodeWatched(item) { const key=watchKey(item);if(!key)return;const saved = savedProgress(item), duration = Math.max(1, Number(saved.duration) || Number(lastPlayerProgress?.duration) || 0), record = { ...saved, currentTime:duration, duration, progress:100, watched:true, type:item.type, id:item.id, season:item.season || null, episode:item.episode || null, title:saved.title || item.title || "Untitled", posterPath:saved.posterPath || item.posterPath || null, genreIds:saved.genreIds || item.genreIds || [], lastWatchedAt:new Date().toISOString() }; localStorage.setItem(key, JSON.stringify(record)); lastPlayerProgress = { key, event:"ended", currentTime:duration, duration, at:Date.now() }; state.seriesNext = null; queueProgressSync(item, duration, duration, 100, true); }
 let fullscreenOrientationLockActive = false;
 let fullscreenOrientationLockPending = false;
 function syncFullscreenOrientation() {
@@ -4681,6 +4684,14 @@ window.addEventListener("message", async event => {
   if (state.route !== "player") return;
   const iframe = document.querySelector("iframe.player");
   const provider = selectedPlayerProvider();
+  if (payload?.type === "cinesrc:ended") {
+    const security = window.SEVENPlayerSecurity;
+    if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security?.originFor("cinesrc")) {
+      markEpisodeWatched(state.player);
+      syncPlayerEpisodeDisplay();
+    }
+    return;
+  }
   if (window.SEVENPlayerSecurity?.validPlayerResponse(payload)) {
     const security = window.SEVENPlayerSecurity;
     if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security.playerCommandFrame(provider)) handlePlayerResponse(payload);
@@ -4704,7 +4715,7 @@ if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.
   // Never reload on controllerchange: that restarted the startup ident over
   // the already-rendered Home/auth screen and could cut the first ident short.
-  navigator.serviceWorker.register("service-worker.js?v=493", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
+  navigator.serviceWorker.register("service-worker.js?v=494", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
 }
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); deferredInstallPrompt = event; });
 window.addEventListener("resize", () => {

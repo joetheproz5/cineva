@@ -6,12 +6,16 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
 const continueLogic = source.match(/function continueWatching\(\) \{[\s\S]*?\n\}/)?.[0];
+const progressHelpers = [
+  source.match(/function watchedAfterProgress[^\r\n]*/)?.[0],
+  source.match(/function playbackProgressPercent[^\r\n]*/)?.[0],
+].filter(Boolean).join("\n");
 
 function getContinueWatching({ session, profileId = "main", records = [] }) {
-  if (!continueLogic) throw new Error("Continue Watching logic was not found.");
+  if (!continueLogic || !progressHelpers) throw new Error("Continue Watching logic was not found.");
   const context = { state:{ session, accountProgress:records }, activeProfileId:() => profileId, contentAllowed:()=>true };
   vm.createContext(context);
-  vm.runInContext(continueLogic, context);
+  vm.runInContext(`${progressHelpers}\n${continueLogic}`, context);
   return Array.from(context.continueWatching());
 }
 
