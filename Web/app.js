@@ -94,7 +94,7 @@ let sessionRefreshPromise;
 let sessionRestorePromise = null;
 let deferredInstallPrompt;
 const continuePosterRepairs = new Set();
-const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
+const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, profileGateSelectionPending:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
 let profileGateLayoutAbortController = null;
 state.guestImportPending = null;
 state.guestImportPromptShown = false;
@@ -242,6 +242,7 @@ const activeProfileId = () => {
   const id = state.account?.activeProfileId;
   return id && state.account?.profiles?.some(profile => profile.id === id) ? id : null;
 };
+function hasPendingProfileGateSelection() { return Boolean(state.profileGateSelectionPending && state.profileGateSelectionPending === activeProfileId()); }
 const profileOwnerKey = () => state.user?.id || state.session?.user?.id || "guest";
 const activeProfileChoiceKey = () => `${ACTIVE_PROFILE_CHOICE_PREFIX}${profileOwnerKey()}`;
 function profileSelectionDebugBuild() { return window.__SEVEN_DEBUG__ === true || ["localhost", "127.0.0.1", "::1"].includes(location.hostname); }
@@ -254,6 +255,7 @@ function setActiveProfile(id, source, { persistChoice = true } = {}) {
   if (!state.account?.profiles?.some(profile => profile.id === id)) return false;
   state.account.activeProfileId = id;
   state.activeProfileSource = source;
+  if (source === "explicit tap") state.profileGateSelectionPending = id;
   if (persistChoice && source === "explicit tap") try { localStorage.setItem(activeProfileChoiceKey(), id); } catch {}
   logActiveProfileSource(source);
   return true;
@@ -261,6 +263,7 @@ function setActiveProfile(id, source, { persistChoice = true } = {}) {
 function clearActiveProfileChoice() {
   if (state.account) state.account.activeProfileId = null;
   state.activeProfileSource = null;
+  state.profileGateSelectionPending = null;
   try { localStorage.removeItem(activeProfileChoiceKey()); } catch {}
   logActiveProfileSource("none");
 }
@@ -551,6 +554,7 @@ function clearSession() {
   if (departingUser) try { localStorage.removeItem(guestImportStorageKey(departingUser)); } catch {}
   state.guestImportPending = null;
   state.guestImportPromptShown = false;
+  state.profileGateSelectionPending = null;
   globalThis.window?.SEVENUndo?.clear();
   globalThis.window?.SEVENDevices?.stop();
   globalThis.window?.SEVENTrackerUI?.clear();
@@ -1225,14 +1229,16 @@ async function boot() {
   if (!navigator.onLine) return renderOfflineScreen();
   if (state.user) {
     const nextRoute = needsFirstRunOnboarding() ? "onboarding" : "profiles";
-    state.route = nextRoute;
-    const accountChanged = !initialAccountRender
-      || initialAccountRender.userId !== state.user.id
-      || initialAccountRender.route !== state.route
-      || initialAccountRender.account !== JSON.stringify(state.account);
-    if (accountChanged) {
-      if (state.route === "onboarding") beginOnboarding();
-      render();
+    if (!hasPendingProfileGateSelection()) {
+      state.route = nextRoute;
+      const accountChanged = !initialAccountRender
+        || initialAccountRender.userId !== state.user.id
+        || initialAccountRender.route !== state.route
+        || initialAccountRender.account !== JSON.stringify(state.account);
+      if (accountChanged) {
+        if (state.route === "onboarding") beginOnboarding();
+        render();
+      }
     }
     markStartupReady();
     await loadStartupData();
@@ -1823,12 +1829,14 @@ async function activateProfile(id, { handoff = false } = {}) {
   searchRequest++; state.searchView = null; state.searchResults = []; state.search = ""; state.mSearch = null;
   hydrateMyList(); hydrateWatchlist();
   void saveAccount();
-  const enterHome = () => { state.route = "home"; if (handoff) state.profileGateHomeEntry = true; scrollToTop(); render(); tickScreenTime(); };
+  state.profileGateSelectionPending = id;
+  const clearPendingSelection = () => { if (state.profileGateSelectionPending === id) state.profileGateSelectionPending = null; };
+  const enterHome = () => { clearPendingSelection(); state.route = "home"; if (handoff) state.profileGateHomeEntry = true; scrollToTop(); render(); tickScreenTime(); };
   if (catalogStale) state.catalogRequest = null;
   await waitForSessionRestore();
-  if (activeProfileId() !== id) return;
+  if (activeProfileId() !== id) { clearPendingSelection(); return; }
   try { migrateLegacyProgress(); await Promise.allSettled([loadCloudProgress(), loadMyList(), loadAccountWatchlist()]); await refreshCatalogForLanguage(); } catch {}
-  if (activeProfileId() !== id) return;
+  if (activeProfileId() !== id) { clearPendingSelection(); return; }
   if (handoff) {
     const gate = document.querySelector(".profile-gate");
     const startedAt = Number(gate?.dataset.selectionStartedAt) || performance.now();

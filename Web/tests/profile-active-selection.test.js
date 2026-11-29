@@ -16,9 +16,9 @@ function fixture({profiles=[{id:"main",name:"Main"},{id:"second",name:"Second"}]
   const values=new Map(),logs=[],account={activeProfileId:null,profiles:structuredClone(profiles)};
   if(marker!==null)values.set(`seven.active-profile-choice.${userId}`,marker);
   const localStorage={getItem:key=>values.get(String(key))??null,setItem:(key,value)=>values.set(String(key),String(value)),removeItem:key=>values.delete(String(key))};
-  const context={state:{account,user:{id:userId},session:null,activeProfileSource:null,profileDraft:{id:"second"},profileEditorIsNew:true,profileSettingsCategory:"profile",profileFormReturnCategory:null,profileSettingsReturn:"account",accountProgress:[{key:"old"}],myList:[{id:1}],watchlist:[{id:2}]},ACTIVE_PROFILE_CHOICE_PREFIX:"seven.active-profile-choice.",window:{__SEVEN_DEBUG__:true},location:{hostname:"localhost"},localStorage,console:{assert:(condition,message)=>{if(!condition)throw Error(message);},info:message=>logs.push(message)},render(){this.renders=(this.renders||0)+1;},scrollToTop(){},logs};
+  const context={state:{account,user:{id:userId},session:null,activeProfileSource:null,profileGateSelectionPending:null,profileDraft:{id:"second"},profileEditorIsNew:true,profileSettingsCategory:"profile",profileFormReturnCategory:null,profileSettingsReturn:"account",accountProgress:[{key:"old"}],myList:[{id:1}],watchlist:[{id:2}]},ACTIVE_PROFILE_CHOICE_PREFIX:"seven.active-profile-choice.",window:{__SEVEN_DEBUG__:true},location:{hostname:"localhost"},localStorage,console:{assert:(condition,message)=>{if(!condition)throw Error(message);},info:message=>logs.push(message)},render(){this.renders=(this.renders||0)+1;},scrollToTop(){},logs};
   vm.createContext(context);
-  vm.runInContext(`${activeSource}\n${editorSource}\nfunction hydrateWatchlist(){state.watchlist=[];}\nglobalThis.api={activeProfileId,restoreActiveProfileSelection,setActiveProfile,returnFromProfileEditor,removeProfileFromState};`,context);
+  vm.runInContext(`${activeSource}\n${editorSource}\nfunction hydrateWatchlist(){state.watchlist=[];}\nglobalThis.api={activeProfileId,hasPendingProfileGateSelection,restoreActiveProfileSelection,setActiveProfile,clearActiveProfileChoice,returnFromProfileEditor,removeProfileFromState};`,context);
   return context;
 }
 
@@ -37,6 +37,22 @@ test("only a saved explicit picker choice is restored when its profile still exi
   assert.equal(app.state.activeProfileSource,"restored from storage");
   assert.equal(app.localStorage.getItem("seven.active-profile-choice.qa"),"second");
   assert.equal(app.logs.at(-1),"[SEVEN] Active profile: restored from storage");
+});
+
+test("an explicit tap remains committed while startup restores the same saved choice",()=>{
+  const app=fixture();
+  assert.equal(app.api.setActiveProfile("second","explicit tap"),true);
+  assert.equal(app.api.hasPendingProfileGateSelection(),true);
+  assert.equal(app.api.restoreActiveProfileSelection(),"second");
+  assert.equal(app.api.activeProfileId(),"second");
+  assert.equal(app.api.hasPendingProfileGateSelection(),true);
+  app.api.clearActiveProfileChoice();
+  assert.equal(app.api.hasPendingProfileGateSelection(),false);
+});
+
+test("startup does not reset the route or re-render while a tapped profile handoff is pending",()=>{
+  const start=app.indexOf("async function boot() {"),boot=app.slice(start,app.indexOf("async function submitAuth(event, mode)",start));
+  assert.match(boot,/if \(!hasPendingProfileGateSelection\(\)\) \{[\s\S]*state\.route = nextRoute;[\s\S]*render\(\);/);
 });
 
 test("a stored choice for a deleted profile is cleared without choosing another",()=>{

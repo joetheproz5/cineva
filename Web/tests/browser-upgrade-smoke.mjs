@@ -20,11 +20,42 @@ const browserPath = [process.env.CHROME_BIN, process.env.CHROME_PATH, "C:\\Progr
 if (!browserPath) throw new Error("Headless Chrome or Edge was not found; set CHROME_BIN to its executable.");
 
 let servePreviousShell = true;
+let authRefreshFixture = null;
+let authRefreshDelayMs = 0;
+let authRefreshStarted = 0;
+let authRefreshFinished = 0;
+let accountSettingsFixture = null;
 const stylesheetResponses = new Map();
 const browserErrors = [];
 const server = http.createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   if (url.pathname.startsWith("/api/")) {
+    if (url.pathname === "/api/auth/refresh" && authRefreshFixture) {
+      authRefreshStarted += 1;
+      void (async () => {
+        await delay(authRefreshDelayMs);
+        authRefreshFinished += 1;
+        const session = { access_token:"upgrade-profile-smoke", refresh_token:"upgrade-profile-smoke-refresh", cookie_session:true, expires_at:Math.floor(Date.now() / 1000) + 3600, user:authRefreshFixture };
+        response.writeHead(200, { "Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store" });
+        response.end(JSON.stringify({ session, user:authRefreshFixture }));
+      })();
+      return;
+    }
+    if (["/api/account/progress", "/api/account/list", "/api/account/watchlist"].includes(url.pathname)) {
+      response.writeHead(200, { "Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store" });
+      response.end("[]");
+      return;
+    }
+    if (url.pathname === "/api/account/settings" && accountSettingsFixture) {
+      response.writeHead(200, { "Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store" });
+      response.end(JSON.stringify({ account:accountSettingsFixture, revision:1 }));
+      return;
+    }
+    if (url.pathname === "/api/account/parent-access") {
+      response.writeHead(200, { "Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store" });
+      response.end(JSON.stringify({ enabled:false }));
+      return;
+    }
     response.writeHead(200, { "Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store" });
     response.end(JSON.stringify({ page:1, results:[], total_pages:1, total_results:0, id:0, name:"", title:"", genres:[], credits:{ cast:[], crew:[] }, content_ratings:{ results:[] }, videos:{ results:[] }, recommendations:{ results:[] }, similar:{ results:[] }, images:{ posters:[], backdrops:[] }, release_dates:{ results:[] }, external_ids:{} }));
     return;
@@ -116,6 +147,27 @@ try {
   if (!newState.nav || !newState.newCss || !newState.stylesReady || !newState.controller || !newState.caches.includes(currentCacheVersion) || !newState.newCssCached || newState.optInNodes !== 0 || failedStylesheets.length || unobservedStylesheets.length || browserErrors.length) {
     throw new Error(JSON.stringify({ newState, failedStylesheets, unobservedStylesheets, browserErrors, oldState }));
   }
+
+  const profileAccount = { onboardingComplete:true, onboardingStep:4, profiles:[{ id:"upgrade-one", name:"Upgrade One" }, { id:"upgrade-two", name:"Upgrade Two" }], preferences:{} };
+  authRefreshFixture = { id:"upgrade-profile-owner", email:"upgrade-profile@example.test", created_at:"2020-01-01T00:00:00Z", app_metadata:{ provider:"email" }, user_metadata:{ seven_account:profileAccount, seven_settings_revision:1 } };
+  accountSettingsFixture = profileAccount;
+  authRefreshDelayMs = 5000;
+  const profileGateObserverScript = await send("Page.addScriptToEvaluateOnNewDocument", { source:`(()=>{const observe=()=>{const root=document.querySelector("#app");if(!root){setTimeout(observe,0);return;}window.__upgradeProfileGateMounts=0;new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1&&(node.matches?.(".profile-gate")||node.querySelector?.(".profile-gate")))window.__upgradeProfileGateMounts++;}).observe(root,{childList:true,subtree:true});};observe();})()` });
+  await evaluate(`(()=>{const user=${JSON.stringify(authRefreshFixture)},account=${JSON.stringify(profileAccount)};window.SEVENAuthSecurity.complete=async data=>({session:data.session,user:data.user});localStorage.setItem("cineva.supabase.session",JSON.stringify({cookie_session:true,refresh_token:"upgrade-profile-smoke-refresh",user}));localStorage.setItem("seven.account.settings",JSON.stringify(account));localStorage.setItem("seven.account.owner",user.id);return true;})()`);
+  await send("Page.reload", { ignoreCache:false });
+  await until(`document.readyState === "complete" && !!document.querySelector(".profile-gate-ready [data-watch-profile=upgrade-one]")`);
+  for (let attempt = 0; attempt < 100 && !authRefreshStarted; attempt += 1) await delay(25);
+  if (authRefreshStarted !== 1 || authRefreshFinished !== 0) throw new Error(`Upgrade profile smoke did not show the cached picker during a pending refresh: ${authRefreshStarted}/${authRefreshFinished}.`);
+  const upgradeTarget = await evaluate(`(()=>{const rect=document.querySelector('[data-watch-profile="upgrade-one"]').getBoundingClientRect();return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};})()`);
+  await send("Input.dispatchMouseEvent", { type:"mousePressed", x:upgradeTarget.x, y:upgradeTarget.y, button:"left", clickCount:1 });
+  await send("Input.dispatchMouseEvent", { type:"mouseReleased", x:upgradeTarget.x, y:upgradeTarget.y, button:"left", clickCount:1 });
+  const afterTap = await evaluate(`({route:state.route,active:activeProfileId(),selecting:document.querySelector(".profile-gate")?.classList.contains("profile-gate-selecting"),mounts:window.__upgradeProfileGateMounts})`);
+  if (afterTap.route !== "profiles" || afterTap.active !== "upgrade-one" || !afterTap.selecting || afterTap.mounts !== 1) throw new Error(`Upgraded profile picker did not accept one selection during refresh: ${JSON.stringify(afterTap)}.`);
+  const upgradedProfileHandoff = await evaluate(`(async()=>{for(let i=0;i<240;i++){if(state.route==="home"&&!document.querySelector(".profile-gate"))return true;await new Promise(resolve=>setTimeout(resolve,50));}return false;})()`);
+  const upgradedProfileState = await evaluate(`({route:state.route,active:activeProfileId(),gate:!!document.querySelector(".profile-gate"),mounts:window.__upgradeProfileGateMounts})`);
+  if (!upgradedProfileHandoff || authRefreshFinished !== 1 || upgradedProfileState.route !== "home" || upgradedProfileState.active !== "upgrade-one" || upgradedProfileState.gate || upgradedProfileState.mounts !== 1 || browserErrors.length) throw new Error(`Upgraded profile selection reopened or interrupted the picker: ${JSON.stringify({ upgradedProfileState, authRefreshStarted, authRefreshFinished, browserErrors })}.`);
+  await send("Page.removeScriptToEvaluateOnNewDocument", { identifier:profileGateObserverScript.identifier });
+  console.log("Upgrade profile-selection smoke passed: the upgraded cached install accepted a real pointer tap during a delayed refresh, mounted the picker once, and reached Home.");
   console.log(`Upgrade smoke passed: a prior shell was cached and controlled the page, the update activated ${currentCacheVersion}, the upgraded page is styled and controlled, CSS returned 200 text/css, and no existing DOM opts into the new primitives.`);
   console.log(`Previous install cache keys: ${oldState.caches.join(", ")}`);
 } finally {
