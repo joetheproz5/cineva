@@ -516,13 +516,18 @@ test("AUDIT 10c: a shrinking duration cannot promote watched", () => {
   assert.equal(context.playbackEpochState.baselineDuration, 2400);
 });
 
-test("provider message validation accepts CineSrc/VidFast and generic PLAYER_EVENT only", () => {
+test("provider message validation accepts only CineSrc/VidFast generic PLAYER_EVENT", () => {
   const security = require("../player-security.js");
   const event = { type:"PLAYER_EVENT", data:{ event:"timeupdate", currentTime:60, duration:2400 } };
-  for (const provider of ["cinesrc", "vidfast", "vidsrc", "multiembed", "2embed"]) {
+  for (const provider of ["cinesrc", "vidfast"]) {
     const iframe = { contentWindow:{} };
     const trusted = security.isTrustedPlayerMessage({ origin:security.originFor(provider), source:iframe.contentWindow, data:event }, iframe, provider);
     assert.equal(trusted, true, `${provider} generic PLAYER_EVENT`);
+  }
+  for (const [provider, origin] of [["multiembed", "https://multiembed.mov"], ["vidsrc", "https://vidsrc.sbs"], ["2embed", "https://www.2embed.online"]]) {
+    const iframe = { contentWindow:{} };
+    assert.equal(security.originFor(provider), null);
+    assert.equal(security.isTrustedPlayerMessage({ origin, source:iframe.contentWindow, data:event }, iframe, provider), false);
   }
   assert.equal(security.normalizePlayerEvent({ type:"multiembed:progress", currentTime:60, duration:2400 }), null);
   assert.equal(security.normalizePlayerEvent({ type:"vidsrc:timeupdate", currentTime:60, duration:2400 }), null);

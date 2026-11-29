@@ -6,6 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
 const styles = fs.readFileSync(path.resolve(__dirname, "..", "auth.css"), "utf8");
+const providerDefinitions = source.slice(source.indexOf("const PLAYER_PROVIDERS"), source.indexOf("function playbackProgressPercent"));
 const homeSource = source.slice(source.indexOf("function profileCategoryRow("), source.indexOf("\nfunction profileSettingsDetail("));
 const detailStart = source.indexOf("function profileSettingsDetail(");
 const detailSource = source.slice(source.indexOf("function iosDnsProtectionCard()"), source.indexOf("\nfunction renderProfileSettings()", detailStart));
@@ -16,14 +17,13 @@ function settingsContext() {
     t:value => value,
     escapeHTML:value => String(value || "").replace(/[&<>"']/g, char => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;", "'":"&#39;" })[char]),
     profileAvatar:() => "<span class=\"profile-avatar\"></span>",
-    PLAYER_PROVIDERS:["cinesrc", "vidfast", "multiembed", "vidsrc", "2embed"],
     DOWNLOAD_URL:"https://seven-9fm.pages.dev/download",
     isInstalledPWA:false,
     accountAction:() => "",
     hiddenTitles:() => []
   };
   vm.createContext(context);
-  vm.runInContext(`${source.match(/function maturityForProfile\(profile\) \{[^\n]+/)[0]}\n${homeSource}\n${detailSource}`, context);
+  vm.runInContext(`${providerDefinitions}\n${source.match(/function maturityForProfile\(profile\) \{[^\n]+/)[0]}\n${homeSource}\n${detailSource}`, context);
   return context;
 }
 
@@ -65,6 +65,11 @@ test("playback and display pages render controls that the profile form persists"
     assert.match(playback, new RegExp(`name="${setting}"`));
   }
   assert.match(playback, /value="vidfast" selected/);
+  const removedSavedValue = context.profileSettingsDetail(profile, "playback", {
+    autoplayNext:true, introEnabled:false, autoplayPreviews:true, episodeAlerts:false, playerProvider:"vidsrc"
+  }, false);
+  assert.match(removedSavedValue, /value="cinesrc" selected>CineSrc 4K<\/option>/);
+  assert.doesNotMatch(removedSavedValue, /value="(?:multiembed|vidsrc|2embed)"/);
 
   const display = context.profileSettingsDetail(profile, "language", {
     language:"French", moviesEnabled:false, seriesEnabled:true

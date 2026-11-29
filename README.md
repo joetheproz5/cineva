@@ -4,7 +4,7 @@ Cineva is a personal iPhone and Android streaming client for content the account
 
 ## Web player
 
-The SEVEN web app plays titles through cloud-hosted embed players — VidLink, Vidking, VidSrc, and 2Embed — selectable from the player's provider menu in the top bar. Playback progress, next-episode, and watch-together features work the same across all of them.
+The SEVEN web app plays titles through CineSrc and VidFast cloud-hosted embed players, selectable from the player's provider menu in the top bar. Playback progress, next-episode, and watch-together features work across both providers.
 
 ## Player safety and platform limits
 
@@ -71,7 +71,7 @@ The [Web](Web) directory contains an installable Cineva web app. From this Windo
 3. Copy [tmdb.config.example.json](Web/tmdb.config.example.json) to `Web/tmdb.local.json` and paste the token as `bearerToken`.
 4. Refresh Cineva in Safari. The local server reads the token file on each request, so no restart is needed.
 
-The local config file is ignored by Git and the server keeps the token off the iPhone; the web app only calls its local `/api/tmdb` proxy. TMDB supplies the metadata, posters, descriptions, search, popular/trending lists, newly released movies, and correct season/episode names. The web app offers VidSrc and 2Embed playback embeds, selectable in Settings.
+The local config file is ignored by Git and the server keeps the token off the iPhone; the web app only calls its local `/api/tmdb` proxy. TMDB supplies the metadata, posters, descriptions, search, popular/trending lists, newly released movies, and correct season/episode names. The web app offers CineSrc and VidFast playback embeds, selectable in Settings.
 
 ## Accounts and Supabase sync
 

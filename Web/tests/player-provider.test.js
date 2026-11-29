@@ -7,27 +7,104 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
 const providerList = source.match(/const PLAYER_PROVIDERS[^\r\n]*/)?.[0];
 const selectedProvider = source.match(/function selectedPlayerProvider[^\r\n]*/)?.[0];
-const providerDefinitions = providerList && selectedProvider ? `${providerList}\n${selectedProvider}` : null;
+const definitionsStart = source.indexOf("const PLAYER_PROVIDERS");
+const definitionsEnd = source.indexOf("function playbackProgressPercent", definitionsStart);
+const providerDefinitions = definitionsStart >= 0 && definitionsEnd > definitionsStart ? source.slice(definitionsStart, definitionsEnd) : null;
 const start = source.indexOf("function playerURL");
 const end = source.indexOf("function nextPlayerEpisode");
+const partyReceiveStart = source.indexOf("function partyReceive(data)");
+const partyReceiveEnd = source.indexOf("async function partyStart()", partyReceiveStart);
 
 function buildURLFor(provider, item, progress = 0, autoplayNext = true) {
   if (!providerDefinitions || start === -1 || end === -1) throw new Error("Player URL functions were not found.");
-  const context = { URLSearchParams, currentPreferences:() => ({ playerProvider:provider, autoplayNext }) };
+  const context = { URLSearchParams, party:null, currentPreferences:() => ({ playerProvider:provider, autoplayNext }) };
   vm.createContext(context);
   vm.runInContext(`${providerDefinitions}\n${source.slice(start, end)}`, context);
   return context.playerURL(item, progress);
 }
 
-test("CineSrc, VidFast, MultiEmbed, VidSrc, and 2Embed are the supported providers", () => {
-  assert.deepEqual([...providerList.match(/"([^"]+)"/g)].map(value => value.replaceAll('"', "")), ["cinesrc", "vidfast", "multiembed", "vidsrc", "2embed"]);
+function providerContext(savedProvider, activeParty = null) {
+  const context = { URLSearchParams, party:activeParty, currentPreferences:() => ({ playerProvider:savedProvider }) };
+  vm.createContext(context);
+  vm.runInContext(providerDefinitions, context);
+  return context;
+}
+
+function partyContext(savedProvider) {
+  const context = {
+    URLSearchParams,
+    party:{ code:"room", role:"guest", hostClientId:"host", following:true, followingKey:"movie:550", hostKey:"movie:550", hostProvider:"vidfast", provider:"vidfast", hostPlaying:true, guestPlaying:true, didInitialSync:true, guestTime:60 },
+    currentPreferences:() => ({ playerProvider:savedProvider }),
+    partyPositionAt:() => 60,
+    partyTouchMember:() => {},
+    partyPlayerKey:() => "movie:550",
+    partyNeedsHostFollow:() => false,
+    partyFollowHost:() => Promise.resolve(),
+    partyApplyRemoteControl:() => {},
+    renderPartyPanel:() => {},
+    render:() => {}
+  };
+  vm.createContext(context);
+  vm.runInContext(`${providerDefinitions}\n${source.slice(partyReceiveStart, partyReceiveEnd)}`, context);
+  return context;
+}
+
+test("CineSrc and VidFast are the only supported providers", () => {
+  assert.deepEqual([...providerList.match(/"([^"]+)"/g)].map(value => value.replaceAll('"', "")), ["cinesrc", "vidfast"]);
+  const values = vm.runInNewContext(`${providerDefinitions}; ({ providers:PLAYER_PROVIDERS, labels:PLAYER_PROVIDER_LABELS })`);
+  assert.deepEqual(JSON.parse(JSON.stringify(values)), { providers:["cinesrc", "vidfast"], labels:{ cinesrc:"CineSrc 4K", vidfast:"VidFast 4K" } });
 });
 
 test("CineSrc is the default provider and unknown settings fall back to it", () => {
   assert.match(source, /playerProvider:"cinesrc"/);
-  assert.match(selectedProvider, /return PLAYER_PROVIDERS\.includes\(provider\) \? provider : "cinesrc"/);
   const url = buildURLFor("dulo", { type:"movie", id:550 });
   assert.match(url, /^https:\/\/cinesrc\.st\/embed\/movie\/550\?/);
+});
+
+test("removed saved providers fall back at read time without writing or syncing", () => {
+  for (const removed of ["multiembed", "vidsrc", "2embed"]) {
+    let writes = 0;
+    const context = providerContext(removed);
+    context.localStorage = { setItem() { writes++; } };
+    context.saveAccount = () => { writes++; };
+    assert.equal(context.preferencePlayerProvider(removed), "cinesrc");
+    assert.equal(context.selectedPlayerProvider(), "cinesrc");
+    const options = context.playerProviderOptionsHTML(removed);
+    assert.match(options, /<option value="cinesrc" selected>CineSrc 4K<\/option>/);
+    assert.doesNotMatch(options, /multiembed|vidsrc|2embed|value=""/);
+    assert.equal(writes, 0);
+  }
+});
+
+test("account Settings displays removed saved values as the selected default", () => {
+  const panelFunction = source.match(/function playbackPreferencesPanel\(account, profile\) \{[^\r\n]+/)?.[0];
+  assert.ok(panelFunction, "account playback Settings renderer should exist");
+  for (const removed of ["multiembed", "vidsrc", "2embed"]) {
+    const context = { URLSearchParams, t:value => value, escapeHTML:value => String(value), startupSoundEnabled:() => false };
+    vm.createContext(context);
+    const html = vm.runInContext(`${providerDefinitions}\n${panelFunction}\nplaybackPreferencesPanel({ preferences:{ playerProvider:"${removed}" } }, { name:"Joe" })`, context);
+    assert.match(html, /<option value="cinesrc" selected>CineSrc 4K<\/option>/);
+    assert.doesNotMatch(html, /value="(?:multiembed|vidsrc|2embed)"/);
+    assert.equal((html.match(/<option value="[^"]+"/g) || []).length, 2);
+  }
+});
+
+test("an invalid party provider clears the host override and uses the guest preference", () => {
+  const guest = { code:"room", role:"guest", following:true, provider:"vidfast" };
+  assert.equal(providerContext("vidfast", guest).selectedPlayerProvider(), "vidfast");
+  guest.provider = "cinesrc";
+  assert.equal(providerContext("cinesrc", guest).selectedPlayerProvider(), "cinesrc");
+  guest.provider = null;
+  assert.equal(providerContext("vidfast", guest).selectedPlayerProvider(), "vidfast");
+  for (const kind of ["state", "control"]) {
+    for (const invalidProvider of ["vidsrc", "multiembed", "unknown-provider", undefined]) {
+      const context = partyContext("cinesrc");
+      context.partyReceive({ kind, sender:"host", key:"movie:550", action:"sync", position:60, sentAt:Date.now(), provider:invalidProvider });
+      assert.equal(context.party.hostProvider, null);
+      assert.equal(context.party.provider, null);
+      assert.equal(context.selectedPlayerProvider(), "cinesrc");
+    }
+  }
 });
 
 test("CineSrc embeds use TMDB routes, explicit-only next, resume, and brand color", () => {
@@ -67,23 +144,6 @@ test("disabling autoplay next disables VidFast provider-side auto-next", () => {
   assert.equal(vidfast.searchParams.get("autoNext"), "false");
 });
 
-test("MultiEmbed uses the video_id query format for movies and episodes", () => {
-  const movie = new URL(buildURLFor("multiembed", { type:"movie", id:550 }));
-  assert.equal(`${movie.origin}${movie.pathname}`, "https://multiembed.mov/");
-  assert.equal(movie.searchParams.get("video_id"), "550");
-  const show = new URL(buildURLFor("multiembed", { type:"tv", id:71712, season:4, episode:2 }, 30));
-  assert.equal(show.searchParams.get("video_id"), "71712");
-  assert.equal(show.searchParams.get("s"), "4");
-  assert.equal(show.searchParams.get("e"), "2");
-  assert.equal(show.searchParams.get("t"), "30");
-});
-
-test("VidSrc keeps resume support and 2Embed stays parameter-free", () => {
-  const item = { type:"tv", id:71712, season:4, episode:2 };
-  assert.equal(new URL(buildURLFor("vidsrc", item, 1712)).searchParams.get("t"), "1712");
-  assert.equal(new URL(buildURLFor("2embed", item, 1712)).search, "");
-});
-
 test("the player uses the saved start time unless a watch party supplies one", () => {
   assert.match(source, /playerURL\(p, startAt\)/);
   assert.match(source, /party\.code \? Math\.max\(0, Number\(party\.syncPosition\) \|\| 0\) : Math\.max\(0, Number\(p\.startAt\) \|\| 0\)/);
@@ -92,7 +152,7 @@ test("the player uses the saved start time unless a watch party supplies one", (
 test("removed providers are migrated to CineSrc and never reach a playback URL", () => {
   assert.match(source, /\["cinepro", "vidlink", "vidking"\]\.includes\(state\.account\.preferences\.playerProvider\)/);
   const urlFunctions = source.slice(start, end);
-  for (const removed of ["cinepro", "vidlink", "vidking", "dulo"]) assert.equal(urlFunctions.includes(removed), false);
+  for (const removed of ["multiembed", "vidsrc", "2embed", "cinepro", "vidlink", "vidking", "dulo"]) assert.equal(urlFunctions.includes(removed), false);
 });
 
 test("CineSrc progress is polled via getCurrentTime and getDuration commands", () => {

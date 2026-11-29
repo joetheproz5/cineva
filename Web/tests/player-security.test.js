@@ -16,15 +16,15 @@ test("rejects malformed or impossible player progress", () => {
 
 test("rejects a message from the wrong provider origin or frame", () => {
   const activeWindow = {}, otherWindow = {}, iframe = { contentWindow:activeWindow };
-  assert.equal(security.isTrustedPlayerMessage({ origin:"https://vidsrc.sbs", source:activeWindow, data:validPayload }, iframe, "vidsrc"), true);
-  assert.equal(security.isTrustedPlayerMessage({ origin:"https://attacker.invalid", source:activeWindow, data:validPayload }, iframe, "vidsrc"), false);
-  assert.equal(security.isTrustedPlayerMessage({ origin:"https://vidsrc.sbs", source:otherWindow, data:validPayload }, iframe, "vidsrc"), false);
+  assert.equal(security.isTrustedPlayerMessage({ origin:"https://cinesrc.st", source:activeWindow, data:validPayload }, iframe, "cinesrc"), true);
+  assert.equal(security.isTrustedPlayerMessage({ origin:"https://attacker.invalid", source:activeWindow, data:validPayload }, iframe, "cinesrc"), false);
+  assert.equal(security.isTrustedPlayerMessage({ origin:"https://cinesrc.st", source:otherWindow, data:validPayload }, iframe, "cinesrc"), false);
 });
 
-test("new provider origins are registered", () => {
+test("only CineSrc and VidFast provider origins are registered", () => {
   assert.equal(security.originFor("cinesrc"), "https://cinesrc.st");
   assert.equal(security.originFor("vidfast"), "https://vidfast.vc");
-  assert.equal(security.originFor("multiembed"), "https://multiembed.mov");
+  for (const provider of ["multiembed", "vidsrc", "2embed"]) assert.equal(security.originFor(provider), null);
 });
 
 test("CineSrc timeupdate events are normalized into PLAYER_EVENT progress", () => {

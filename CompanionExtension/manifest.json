@@ -9,12 +9,8 @@
     "https://seven-9fm.pages.dev/*",
     "https://vidlink.pro/*",
     "https://*.vidlink.pro/*",
-    "https://vidsrc.sbs/*",
-    "https://*.vidsrc.sbs/*",
     "https://www.vidking.net/*",
-    "https://*.vidking.net/*",
-    "https://www.2embed.online/*",
-    "https://*.2embed.online/*"
+    "https://*.vidking.net/*"
   ],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "Toggle SEVEN Popup Guard" },
@@ -22,9 +18,7 @@
     {
       "matches": [
         "https://vidlink.pro/*", "https://*.vidlink.pro/*",
-        "https://vidsrc.sbs/*", "https://*.vidsrc.sbs/*",
-        "https://www.vidking.net/*", "https://*.vidking.net/*",
-        "https://www.2embed.online/*", "https://*.2embed.online/*"
+        "https://www.vidking.net/*", "https://*.vidking.net/*"
       ],
       "js": ["bridge.js"],
       "run_at": "document_start",
@@ -33,9 +27,7 @@
     {
       "matches": [
         "https://vidlink.pro/*", "https://*.vidlink.pro/*",
-        "https://vidsrc.sbs/*", "https://*.vidsrc.sbs/*",
-        "https://www.vidking.net/*", "https://*.vidking.net/*",
-        "https://www.2embed.online/*", "https://*.2embed.online/*"
+        "https://www.vidking.net/*", "https://*.vidking.net/*"
       ],
       "js": ["page-guard.js"],
       "run_at": "document_start",

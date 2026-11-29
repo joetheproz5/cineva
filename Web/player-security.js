@@ -5,11 +5,8 @@
   root.SEVENPlayerSecurity = api;
 })(typeof window === "undefined" ? globalThis : window, function createPlayerSecurity() {
   const PROVIDER_ORIGINS = Object.freeze({
-    vidsrc: "https://vidsrc.sbs",
-    "2embed": "https://www.2embed.online",
     cinesrc: "https://cinesrc.st",
-    vidfast: "https://vidfast.vc",
-    multiembed: "https://multiembed.mov"
+    vidfast: "https://vidfast.vc"
   });
   const MAX_DURATION_SECONDS = 172800;
 

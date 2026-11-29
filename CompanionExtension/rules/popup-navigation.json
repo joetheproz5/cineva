@@ -5,7 +5,7 @@
     "action": { "type": "block" },
     "condition": {
       "urlFilter": "*",
-      "initiatorDomains": ["vidlink.pro", "vidsrc.sbs", "vidking.net", "2embed.online"],
+      "initiatorDomains": ["vidlink.pro", "vidking.net"],
       "resourceTypes": ["main_frame"]
     }
   }

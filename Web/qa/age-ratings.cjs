@@ -15,7 +15,7 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://loc
   page.setDefaultTimeout(25000);page.on('pageerror',e=>errors.push(e.message));
   await context.addInitScript(()=>localStorage.setItem('seven.account.settings',JSON.stringify({preferences:{introEnabled:false,autoplayPreviews:false}})));
   await page.route('https://image.tmdb.org/**',r=>r.fulfill({status:200,contentType:'image/svg+xml',body:svg}));
-  await page.route(/https:\/\/(?:cinesrc|vidfast|multiembed|vidsrc|www\.2embed)\./,r=>r.fulfill({status:200,contentType:'text/html',body:'<html>Fixture player</html>'}));
+  await page.route(/https:\/\/(?:cinesrc|vidfast)\./,r=>r.fulfill({status:200,contentType:'text/html',body:'<html>Fixture player</html>'}));
   await page.route('**/api/**',async r=>{
    const u=new URL(r.request().url()),endpoint=u.pathname.replace('/api/tmdb/','');requests.push(endpoint);let value={results:[],total_pages:1};
    const rating=/^(movie|tv)\/(\d+)\/(release_dates|content_ratings)$/.exec(endpoint);
