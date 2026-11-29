@@ -2368,10 +2368,56 @@ function playerURL(item, progress = 0) {
   return `https://vidsrc.sbs/embed/${base}?autoplay=1&color=b20710${start ? `&t=${start}` : ""}`;
 }
 function nextPlayerEpisode(item) { if (item.type !== "tv" || Number(state.series?.id) !== Number(item.id) || Number(state.selectedSeason) !== Number(item.season)) return null; return (state.episodes?.episodes || []).filter(episode => Number(episode.episode_number) > Number(item.episode)).sort((a, b) => Number(a.episode_number) - Number(b.episode_number))[0] || null; }
-const cineSrcPoll = { timer:null, currentTime:null, duration:null };
+const cineSrcPoll = { timer:null, currentTime:null, duration:null, requestEpoch:0 };
 let playerEpisodeContextRequest = 0;
 let lastPlayerProgress = null;
+const PLAYBACK_SETTLE_MS = 1500;
+const PLAYBACK_MIN_DURATION = 60;
+const PLAYBACK_SAMPLE_GAP_MS = 2000;
+const PLAYBACK_DURATION_RATIO = 0.15;
+const PLAYBACK_DURATION_ABSOLUTE = 60;
+let playbackEpoch = 0;
+let playbackEpochState = null;
+function playbackDurationMatches(value, baseline) {
+  const difference = Math.abs(Number(value) - Number(baseline));
+  return difference <= PLAYBACK_DURATION_ABSOLUTE || difference <= Number(baseline) * PLAYBACK_DURATION_RATIO;
+}
+function beginPlaybackEpoch(reason = "change") {
+  const player = state.player;
+  const contentKey = player ? watchKey(player) : null;
+  playbackEpoch += 1;
+  playbackEpochState = {
+    epoch: playbackEpoch,
+    contentKey,
+    type: player?.type || null,
+    id: player?.id || null,
+    season: player?.season ?? null,
+    episode: player?.episode ?? null,
+    player: player ? { ...player } : null,
+    startedAt: Date.now(),
+    lastSample: null,
+    streak: 0,
+    baselineDuration: 0,
+    pendingDuration: null,
+    pendingCount: 0,
+    endedEligible: false,
+    reason
+  };
+  lastPlayerProgress = null;
+  cineSrcPoll.currentTime = null;
+  cineSrcPoll.duration = null;
+  cineSrcPoll.requestEpoch = playbackEpoch;
+  return playbackEpochState;
+}
+function capturePlaybackEpoch() {
+  if (!playbackEpochState) {
+    beginPlaybackEpoch("capture");
+    playbackEpochState.startedAt = 0;
+  }
+  return playbackEpochState ? { ...playbackEpochState, player: playbackEpochState.player ? { ...playbackEpochState.player } : null } : null;
+}
 function stopPlayerProgressPolling() { clearInterval(cineSrcPoll.timer); cineSrcPoll.timer = null; cineSrcPoll.currentTime = null; cineSrcPoll.duration = null; }
+
 function sendPlayerCommand(provider, command, value = null) {
   const frame = document.querySelector("iframe.player"), target = window.SEVENPlayerSecurity?.playerCommandFrame(provider);
   if (!frame?.contentWindow || !target) return false;
@@ -2391,15 +2437,18 @@ function startPlayerProgressPolling() {
 function pollCineSrcProgress() {
   const provider = selectedPlayerProvider();
   if (provider !== "cinesrc" || state.route !== "player" || !document.querySelector("iframe.player")) return;
+  cineSrcPoll.requestEpoch = playbackEpoch;
   sendPlayerCommand(provider, "getCurrentTime");
   sendPlayerCommand(provider, "getDuration");
 }
-function handlePlayerResponse(data) {
+function handlePlayerResponse(data, snapshot = capturePlaybackEpoch()) {
+  if (!snapshot || snapshot.epoch !== playbackEpoch || !playbackEpochState) return;
+  if (Date.now() - playbackEpochState.startedAt < PLAYBACK_SETTLE_MS) { cineSrcPoll.currentTime = null; cineSrcPoll.duration = null; return; }
   if (data.command === "getCurrentTime") cineSrcPoll.currentTime = data.result;
   else if (data.command === "getDuration") cineSrcPoll.duration = data.result;
   else return;
   if (cineSrcPoll.currentTime != null && Number(cineSrcPoll.duration) > 0) {
-    recordPlaybackEvent({ event:"timeupdate", currentTime:cineSrcPoll.currentTime, duration:cineSrcPoll.duration });
+    recordPlaybackEvent({ event:"timeupdate", currentTime:cineSrcPoll.currentTime, duration:cineSrcPoll.duration }, snapshot);
     cineSrcPoll.currentTime = null;
     cineSrcPoll.duration = null;
   }
@@ -2586,7 +2635,7 @@ async function syncNativePlayerEpisode(change) {
   const oldEpisode = { ...previous };
   state.pendingEpisodeCompletion = isDirectNextEpisode(oldEpisode, { ...previous, season, episode }) && playbackProgressPercent(savedProgress(oldEpisode)) >= PREVIOUS_EPISODE_WATCHED_PERCENT ? oldEpisode : null;
   state.player = { ...previous, season, episode, title:`Episode ${episode}`, startAt:0 };
-  lastPlayerProgress = null;
+  beginPlaybackEpoch("native-episode");
   state.selectedSeason = season;
   partyHostTitleChanged();
   syncPlayerEpisodeDisplay();
@@ -3096,6 +3145,7 @@ function providerMenuHTML() {
   return `<div class="provider-menu"><button class="provider-toggle" data-provider-menu aria-label="Video source: ${labels[current] || "CineSrc 4K"}"><span class="watch-visually-hidden">Video source</span><span aria-hidden="true">${labels[current] || "CineSrc 4K"}</span><svg class="watch-provider-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="provider-list" data-provider-list hidden>${PLAYER_PROVIDERS.map(provider => `<button class="provider-option ${provider === current ? "active" : ""}" data-provider-select="${provider}">${labels[provider]}${provider === current ? " ✓" : ""}</button>`).join("")}</div></div>`;}
 function renderPlayer() {
   if (!contentAllowed(state.player, {directSearch:true})) return renderRestrictedTitle(state.player);
+  beginPlaybackEpoch("player-render");
   const p = state.player, saved = JSON.parse(localStorage.getItem(watchKey(p)) || "{}"), meta = playerMeta(p), startAt = party.code ? Math.max(0, Number(party.syncPosition) || 0) : Math.max(0, Number(p.startAt) || 0), playbackNote = startAt ? (party.code ? `Playing with your party from ${timeLabel(startAt)}` : `Resuming from ${timeLabel(startAt)}`) : savedStart(p) ? `Resume is available from ${timeLabel(savedStart(p))}` : escapeHTML(p.overview || "Playback progress is saved on this device.");
   const media = `<iframe class="player" src="${playerURL(p, startAt)}" title="Video player: ${escapeHTML(p.title || (p.type === "tv" ? `Episode ${p.episode}` : "Movie"))}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen webkitallowfullscreen mozallowfullscreen></iframe>`;
   const partyControl = party.code ? "" : `<button class="party-quick tonal" type="button" data-party-modal aria-label="Watch party" title="Watch party"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8.1" r="2.25"/><path d="M3.9 17.9c.45-3.03 1.92-4.62 4.1-4.62s3.65 1.59 4.1 4.62"/><circle cx="15.9" cy="9.3" r="1.7"/><path d="M14.2 14.3c.6-.58 1.18-.87 1.78-.87 1.6 0 2.72 1.22 3.08 3.46"/><path class="party-play" d="m16.8 5.2 3.35 1.95-3.35 1.95z"/></svg><span>Watch party</span></button>`;
@@ -4627,12 +4677,14 @@ function syncHeaderScroll() {
 }
 window.addEventListener("scroll", syncHeaderScroll, { passive: true });
 window.addEventListener("click", () => { const providerList = document.querySelector("[data-provider-list]"); if (providerList && !providerList.hidden) providerList.hidden = true; });
-function recordPlaybackEvent(data) {
+function recordPlaybackEvent(data, snapshot = capturePlaybackEpoch()) {
+  const epoch = playbackEpochState;
+  if (!snapshot || !epoch || snapshot.epoch !== playbackEpoch || !epoch.contentKey) return;
   const duration = Number(data.duration) || 0, currentTime = Number(data.currentTime) || 0;
-  if (!duration) return;
-  const contentKey = state.player && watchKey(state.player);
-  if (!contentKey) { state.route="profiles"; render(); return; }
-  lastPlayerProgress = { key:contentKey, event:String(data.event || ""), currentTime, duration, at:Date.now() };
+  if (!Number.isFinite(duration) || !Number.isFinite(currentTime) || duration < PLAYBACK_MIN_DURATION || currentTime < 0) return;
+  if (Date.now() - epoch.startedAt < PLAYBACK_SETTLE_MS) return;
+  const item = epoch.player || { type:epoch.type, id:epoch.id, season:epoch.season, episode:epoch.episode };
+  const contentKey = epoch.contentKey;
   samplePlaybackWatchTime(currentTime);
   if (party.role !== "guest") {
     party.lastHostTime = currentTime;
@@ -4644,16 +4696,57 @@ function recordPlaybackEvent(data) {
     if (data.event === "play") party.guestPlaying = true;
     else if (data.event === "pause" || data.event === "ended") party.guestPlaying = false;
   }
+  let durationValid = true;
+  if (!epoch.baselineDuration) epoch.baselineDuration = duration;
+  else if (!playbackDurationMatches(duration, epoch.baselineDuration)) {
+    durationValid = false;
+    if (!epoch.pendingDuration || !playbackDurationMatches(duration, epoch.pendingDuration)) {
+      epoch.pendingDuration = duration;
+      epoch.pendingCount = 1;
+    } else epoch.pendingCount += 1;
+    if (epoch.pendingCount >= 3) {
+      epoch.baselineDuration = duration;
+      epoch.pendingDuration = null;
+      epoch.pendingCount = 0;
+      durationValid = true;
+    }
+  } else {
+    epoch.pendingDuration = null;
+    epoch.pendingCount = 0;
+  }
+  if (durationValid) {
+    const now = Date.now();
+    if (!epoch.lastSample) {
+      epoch.lastSample = { at:now, currentTime, duration };
+      epoch.streak = 1;
+    } else if (now - epoch.lastSample.at >= PLAYBACK_SAMPLE_GAP_MS) {
+      epoch.streak = currentTime > epoch.lastSample.currentTime ? epoch.streak + 1 : 1;
+      epoch.lastSample = { at:now, currentTime, duration };
+    }
+    if (currentTime / duration >= 0.5) epoch.endedEligible = true;
+  } else {
+    epoch.streak = 0;
+  }
   const progress = Math.min(100, currentTime / duration * 100);
-  const previousRecord = savedProgress(state.player), watched = watchedAfterProgress(previousRecord, progress);
-  localStorage.setItem(contentKey, JSON.stringify({currentTime,duration,progress,watched,genreIds:state.player.genreIds || [],type:state.player.type,id:state.player.id,season:state.player.season || null,episode:state.player.episode || null,title:state.player.title,posterPath:state.player.posterPath || null,lastWatchedAt:new Date().toISOString()}));
-  queueProgressSync(state.player, currentTime, duration, progress);
+  const previousRecord = savedProgress(item), watched = Boolean(previousRecord.watched) || durationValid && epoch.streak >= 2 && progress >= 90;
+  localStorage.setItem(contentKey, JSON.stringify({currentTime,duration,progress,watched,genreIds:item.genreIds || [],type:item.type,id:item.id,season:item.season || null,episode:item.episode || null,title:item.title,posterPath:item.posterPath || null,lastWatchedAt:new Date().toISOString()}));
+  lastPlayerProgress = { key:contentKey, event:String(data.event || ""), currentTime, duration, at:Date.now() };
+  queueProgressSync(item, currentTime, duration, progress);
   const pendingPrevious = state.pendingEpisodeCompletion;
   if (pendingPrevious && shouldConfirmPreviousEpisode(pendingPrevious, state.player, savedProgress(pendingPrevious), progress)) { markEpisodeWatched(pendingPrevious); state.pendingEpisodeCompletion = null; }
   else if (pendingPrevious && !isDirectNextEpisode(pendingPrevious, state.player)) state.pendingEpisodeCompletion = null;
   const bar = document.querySelector("#bar"), time = document.querySelector("#time");
   if (bar) bar.style.width = `${progress}%`;
   if (time) time.textContent = `${Math.floor(currentTime)}s of ${Math.floor(duration)}s`;
+}
+function handlePlaybackEnded(snapshot = capturePlaybackEpoch()) {
+  if (!snapshot || snapshot.epoch !== playbackEpoch || !playbackEpochState) return false;
+  if (!playbackEpochState.endedEligible) return false;
+  const item = playbackEpochState.player || snapshot.player;
+  if (!item) return false;
+  markEpisodeWatched(item);
+  syncPlayerEpisodeDisplay();
+  return true;
 }
 function bindPlayerControlLift() { const frame = document.querySelector(".player-frame"); if (!frame) return; let idleTimer; const show = () => { clearTimeout(idleTimer); frame.classList.add("player-controls-active"); }; const deferHide = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => frame.classList.remove("player-controls-active"), 1800); }; frame.addEventListener("pointerenter", show); frame.addEventListener("pointermove", show); frame.addEventListener("pointerleave", deferHide); frame.addEventListener("focusin", show); frame.addEventListener("focusout", deferHide); }
 function markEpisodeWatched(item) { const key=watchKey(item);if(!key)return;const saved = savedProgress(item), duration = Math.max(1, Number(saved.duration) || Number(lastPlayerProgress?.duration) || 0), record = { ...saved, currentTime:duration, duration, progress:100, watched:true, type:item.type, id:item.id, season:item.season || null, episode:item.episode || null, title:saved.title || item.title || "Untitled", posterPath:saved.posterPath || item.posterPath || null, genreIds:saved.genreIds || item.genreIds || [], lastWatchedAt:new Date().toISOString() }; localStorage.setItem(key, JSON.stringify(record)); lastPlayerProgress = { key, event:"ended", currentTime:duration, duration, at:Date.now() }; state.seriesNext = null; queueProgressSync(item, duration, duration, 100, true); }
@@ -4684,17 +4777,15 @@ window.addEventListener("message", async event => {
   if (state.route !== "player") return;
   const iframe = document.querySelector("iframe.player");
   const provider = selectedPlayerProvider();
+  const receivedEpoch = capturePlaybackEpoch();
   if (payload?.type === "cinesrc:ended") {
     const security = window.SEVENPlayerSecurity;
-    if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security?.originFor("cinesrc")) {
-      markEpisodeWatched(state.player);
-      syncPlayerEpisodeDisplay();
-    }
+    if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security?.originFor("cinesrc")) handlePlaybackEnded(receivedEpoch);
     return;
   }
   if (window.SEVENPlayerSecurity?.validPlayerResponse(payload)) {
     const security = window.SEVENPlayerSecurity;
-    if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security.playerCommandFrame(provider)) handlePlayerResponse(payload);
+    if (iframe?.contentWindow && event.source === iframe.contentWindow && event.origin === security.playerCommandFrame(provider)) handlePlayerResponse(payload, receivedEpoch);
     return;
   }
   const security = window.SEVENPlayerSecurity, playerEvent = { origin:event.origin, source:event.source, data:payload }, control = security?.normalizePlayerControlEvent(payload, provider);
@@ -4709,7 +4800,7 @@ window.addEventListener("message", async event => {
     else { void syncNativePlayerEpisode(episodeChange).catch(() => {}); return; }
   }
   if (!security?.isTrustedPlayerMessage(playerEvent, iframe, provider)) return;
-  if (normalized) recordPlaybackEvent(normalized.data);
+  if (normalized) recordPlaybackEvent(normalized.data, receivedEpoch);
 });
 if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.

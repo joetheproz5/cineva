@@ -23,12 +23,12 @@ test("a completed episode stays watched after a later rewatch progress update", 
 });
 
 test("playback writes, account sync, and completion all use the preserved watched state", () => {
-  assert.match(app, /const previousRecord = savedProgress\(state\.player\), watched = watchedAfterProgress\(previousRecord, progress\);/);
+  assert.match(app, /const previousRecord = savedProgress\(item\), watched = Boolean\(previousRecord\.watched\) \|\| durationValid && epoch\.streak >= 2 && progress >= 90;/);
   assert.match(app, /localStorage\.setItem\(contentKey, JSON\.stringify\(\{currentTime,duration,progress,watched,/);
   assert.match(app, /const isWatched = watchedAfterProgress\(savedProgress\(item\), progress\);/);
   assert.match(app, /is_watched:isWatched/);
   assert.match(app, /if \(payload\?\.type === "cinesrc:ended"\)/);
-  assert.match(app, /markEpisodeWatched\(state\.player\);\s*\n\s*syncPlayerEpisodeDisplay\(\);/);
+  assert.match(app, /function handlePlaybackEnded\(snapshot[\s\S]*?markEpisodeWatched\(item\);/);
 });
 
 test("series progress, history, and Continue watching share the same watched rule", () => {

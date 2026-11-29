@@ -52,10 +52,18 @@ function playbackContext() {
     isDirectNextEpisode: () => false,
     document: { querySelector: () => null },
     lastPlayerProgress: null,
+    playbackEpoch: 0,
+    playbackEpochState: null,
+    cineSrcPoll: { timer:null, currentTime:null, duration:null, requestEpoch:0 },
+    PLAYBACK_SETTLE_MS: 1500,
+    PLAYBACK_MIN_DURATION: 60,
+    PLAYBACK_SAMPLE_GAP_MS: 2000,
+    PLAYBACK_DURATION_RATIO: 0.15,
+    PLAYBACK_DURATION_ABSOLUTE: 60,
     console
   };
   vm.createContext(context);
-  vm.runInContext(`${extract("watchKey")}\n${extract("savedProgress")}\n${extract("watchedAfterProgress")}\n${extract("recordPlaybackEvent")}\nglobalThis.watchKey = watchKey;`, context);
+  vm.runInContext(`${extract("playbackDurationMatches")}\n${extract("beginPlaybackEpoch")}\n${extract("capturePlaybackEpoch")}\n${extract("watchKey")}\n${extract("savedProgress")}\n${extract("watchedAfterProgress")}\n${extract("recordPlaybackEvent")}\nglobalThis.watchKey = watchKey;`, context);
   return context;
 }
 

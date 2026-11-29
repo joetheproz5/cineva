@@ -43,6 +43,39 @@ function record(overrides = {}) {
   return { type:"tv", id:71712, season:1, episode:1, title:"Episode", currentTime:0, duration:2400, progress:0, watched:false, lastWatchedAt:"2026-01-01T00:00:00.000Z", ...overrides };
 }
 
+function epochContext() {
+  const context = {
+    localStorage: storage(),
+    state: {
+      player: { type:"tv", id:7, season:1, episode:1, title:"Episode 1", posterPath:"/poster.jpg", genreIds:[18] },
+      pendingEpisodeCompletion: null,
+      route: "player"
+    },
+    activeProfileId: () => "p-main",
+    party: { role:"host" },
+    samplePlaybackWatchTime: () => {},
+    queueProgressSync: () => {},
+    shouldConfirmPreviousEpisode: () => false,
+    markEpisodeWatched: () => {},
+    isDirectNextEpisode: () => false,
+    syncPlayerEpisodeDisplay: () => {},
+    document: { querySelector: () => null },
+    lastPlayerProgress: null,
+    playbackEpoch: 0,
+    playbackEpochState: null,
+    cineSrcPoll: { timer:null, currentTime:null, duration:null, requestEpoch:0 },
+    PLAYBACK_SETTLE_MS: 1500,
+    PLAYBACK_MIN_DURATION: 60,
+    PLAYBACK_SAMPLE_GAP_MS: 2000,
+    PLAYBACK_DURATION_RATIO: 0.15,
+    PLAYBACK_DURATION_ABSOLUTE: 60,
+    console
+  };
+  vm.createContext(context);
+  vm.runInContext(`${extract("playbackDurationMatches")}\n${extract("beginPlaybackEpoch")}\n${extract("capturePlaybackEpoch")}\n${extract("watchKey")}\n${extract("savedProgress")}\n${extract("watchedAfterProgress")}\n${extract("recordPlaybackEvent")}\n${extract("handlePlaybackEnded")}\nglobalThis.watchKey = watchKey;`, context);
+  return context;
+}
+
 test("AUDIT 1a: built-in profile ids are not account-scoped", () => {
   const context = run([extract("defaultAccount")], {
     state:{ user:null },
@@ -212,25 +245,103 @@ test("AUDIT 7b: Continue sends E3 when E1, E2 and E4 are watched", { todo:"AUDIT
   assert.equal(context.nextEpisodeInSeason(series).episode_number, 5);
 });
 
-test("AUDIT 2: a late progress event is written to whatever state.player is current", { todo:"AUDIT 2: confirmed bug - recordPlaybackEvent resolves the key at call time, so a late same-iframe event can hit the new episode" }, () => {
-  const context = run([
-    extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"),
-    extract("recordPlaybackEvent")
-  ], {
-    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Old", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
-    party:{ role:"host" },
-    samplePlaybackWatchTime:() => {},
-    queueProgressSync:() => {},
-    shouldConfirmPreviousEpisode:() => false,
-    markEpisodeWatched:() => {},
-    isDirectNextEpisode:() => false,
-    document:{ querySelector:() => null },
-    lastPlayerProgress:null
-  });
-  context.state.player = { ...context.state.player, episode:2, title:"New" };
-  context.recordPlaybackEvent({ event:"timeupdate", currentTime:60, duration:2400 });
+test("AUDIT 2: a late event stays with the episode epoch it was received in", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("old");
+  context.playbackEpochState.startedAt = 0;
+  const oldSnapshot = context.capturePlaybackEpoch();
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:600, duration:2400 }, oldSnapshot);
+  context.state.player = { ...context.state.player, episode:2, title:"Episode 2" };
+  context.beginPlaybackEpoch("new");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:60, duration:2400 }, oldSnapshot);
   assert.ok(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"));
   assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-2"), null);
+});
+
+test("the settle window ignores messages immediately after an epoch change", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("settle");
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:600, duration:2400 });
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:600, duration:2400 });
+  assert.ok(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"));
+});
+
+test("the first sample cannot promote an episode to watched", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("first");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:2300, duration:2400 });
+  assert.equal(JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}").watched, false);
+  context.playbackEpochState.lastSample.at -= 2100;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:2350, duration:2400 });
+  assert.equal(JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}").watched, true);
+});
+
+test("a seek to the end still marks watched after a valid sample", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("seek");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:100, duration:2400 });
+  context.playbackEpochState.lastSample.at -= 2100;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:2400, duration:2400 });
+  assert.equal(JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}").watched, true);
+});
+
+test("a late ended event cannot mark the new episode", () => {
+  const context = epochContext();
+  let marked = 0;
+  context.markEpisodeWatched = () => { marked += 1; };
+  context.beginPlaybackEpoch("old");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1300, duration:2400 });
+  const oldSnapshot = context.capturePlaybackEpoch();
+  context.state.player = { ...context.state.player, episode:2, title:"Episode 2" };
+  context.beginPlaybackEpoch("new");
+  context.playbackEpochState.startedAt = 0;
+  assert.equal(context.handlePlaybackEnded(oldSnapshot), false);
+  assert.equal(marked, 0);
+  assert.equal(context.handlePlaybackEnded(context.capturePlaybackEpoch()), false);
+  assert.equal(marked, 0);
+});
+
+test("a provider switch resets the poll pair and drops the old request epoch", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("old");
+  context.cineSrcPoll.currentTime = 600;
+  context.cineSrcPoll.duration = 2400;
+  const oldSnapshot = context.capturePlaybackEpoch();
+  context.beginPlaybackEpoch("switch");
+  assert.equal(context.cineSrcPoll.currentTime, null);
+  assert.equal(context.cineSrcPoll.duration, null);
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:600, duration:2400 }, oldSnapshot);
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+});
+
+test("ended marks the current epoch only after a sample reaches 50%", () => {
+  const context = epochContext();
+  let marked = 0;
+  context.markEpisodeWatched = () => { marked += 1; };
+  context.beginPlaybackEpoch("ended");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1300, duration:2400 });
+  assert.equal(context.handlePlaybackEnded(context.capturePlaybackEpoch()), true);
+  assert.equal(marked, 1);
+});
+
+test("three consecutive changed-duration samples move the baseline", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("duration");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1000, duration:2400 });
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1000, duration:1200 });
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1000, duration:1200 });
+  assert.equal(context.playbackEpochState.baselineDuration, 2400);
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1000, duration:1200 });
+  assert.equal(context.playbackEpochState.baselineDuration, 1200);
 });
 
 test("AUDIT 3a: an immediate sync failure is swallowed with no retry queue", { todo:"AUDIT 3a: confirmed bug - pendingProgress is cleared and there is no persistent retry queue" }, async () => {
@@ -268,39 +379,31 @@ test("AUDIT 9: deleting a profile leaves its progress keys behind", { todo:"AUDI
 });
 
 test("AUDIT 10a: zero duration is ignored instead of writing a bogus record", () => {
-  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
-    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
-    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
-    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
-    document:{ querySelector:() => null }, lastPlayerProgress:null
-  });
+  const context = epochContext();
+  context.beginPlaybackEpoch("zero");
+  context.playbackEpochState.startedAt = 0;
   context.recordPlaybackEvent({ event:"timeupdate", currentTime:10, duration:0 });
   assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
 });
 
-test("AUDIT 10b: a one-second duration is treated as a completed episode", { todo:"AUDIT 10b: confirmed risk - no minimum plausible duration" }, () => {
-  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
-    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
-    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
-    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
-    document:{ querySelector:() => null }, lastPlayerProgress:null
-  });
+test("AUDIT 10b: durations under 60 seconds are ignored", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("short");
+  context.playbackEpochState.startedAt = 0;
   context.recordPlaybackEvent({ event:"timeupdate", currentTime:1, duration:1 });
-  const saved = JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}");
-  assert.equal(saved.watched, false);
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
 });
 
-test("AUDIT 10c: a shrinking duration can flip an unfinished episode to watched", { todo:"AUDIT 10c: confirmed risk - progress is recomputed against whatever duration the provider now reports" }, () => {
-  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
-    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
-    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
-    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
-    document:{ querySelector:() => null }, lastPlayerProgress:null
-  });
-  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record({ currentTime:1200, duration:2400, progress:50, watched:false })));
+test("AUDIT 10c: a shrinking duration cannot promote watched", () => {
+  const context = epochContext();
+  context.beginPlaybackEpoch("shrink");
+  context.playbackEpochState.startedAt = 0;
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1200, duration:2400 });
+  context.playbackEpochState.lastSample.at -= 2100;
   context.recordPlaybackEvent({ event:"timeupdate", currentTime:1200, duration:1200 });
   const saved = JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}");
   assert.equal(saved.watched, false);
+  assert.equal(context.playbackEpochState.baselineDuration, 2400);
 });
 
 test("provider message validation accepts CineSrc/VidFast and generic PLAYER_EVENT only", () => {
