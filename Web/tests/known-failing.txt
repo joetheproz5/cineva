@@ -8,7 +8,6 @@ development server serves hardened pages, delegates APIs and does not expose loc
 every settings category uses a deliberate, responsive page-heading grid
 every settings render captures safe fields before replacement and enhances after bindings
 home rerenders do not restart the mobile autoplay countdown
-late refresh completion cannot resurrect a locally signed-out session
 mobile artwork is one uncropped-feeling poster at a time with a clean handoff
 new classification assets ship before app code in the refreshed PWA shell
 opening a movie or series does not scroll Home before its details load
