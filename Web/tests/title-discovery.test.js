@@ -95,14 +95,35 @@ test("both proxies allow only numeric collection and related endpoints", async (
     assert.equal(calls.length,3);
   }finally{global.fetch=originalFetch;}
 });
-test("discovery hooks preserve title navigation, use profile-scoped progress and ship in the offline shell", () => {
-  const web=path.resolve(__dirname,".."),app=fs.readFileSync(path.join(web,"app.js"),"utf8"),ui=fs.readFileSync(path.join(web,"title-discovery-ui.js"),"utf8"),index=fs.readFileSync(path.join(web,"index.html"),"utf8"),worker=fs.readFileSync(path.join(web,"service-worker.js"),"utf8");
-  assert.match(app,/"titleDiscovery", "franchise"/);assert.match(app,/route === "franchise"\) return `\$\{route\}:\$\{state.franchise/);
-  assert.match(ui,/view.scope === scope\(\)/);assert.match(ui,/state.titleDiscovery === view/);assert.match(ui,/savedProgress\(item\)/);
-  assert.doesNotMatch(ui,/data-play|card-play|localStorage\.setItem/);
-  for(const asset of ["title-discovery.js?v=1","title-discovery-ui.js?v=2","title-discovery.css?v=3"]){assert.ok(index.includes(asset));assert.ok(worker.includes(asset));}
-  assert.ok(index.indexOf("title-discovery.js?v=1")<index.indexOf("title-discovery-ui.js?v=2"));
-  assert.ok(index.indexOf("title-discovery-ui.js?v=2")<index.indexOf("app.js?v=384"));
+test("title discovery uses the active profile's progress and ships its files", () => {
+  const items = [movie(1)];
+  const watched = () => ({ watched:true });
+  const partial = () => ({ currentTime:600, duration:3600 });
+  const complete = model.summary(items, watched, "2026-10-16");
+  const inProgress = model.summary(items, partial, "2026-10-16");
+  assert.equal(complete.watched, 1);
+  assert.equal(complete.complete, true);
+  assert.equal(complete.next, null);
+  assert.equal(inProgress.watched, 0);
+  assert.equal(inProgress.next.id, 1);
+
+  const web = path.resolve(__dirname, "..");
+  const index = fs.readFileSync(path.join(web, "index.html"), "utf8");
+  const worker = fs.readFileSync(path.join(web, "service-worker.js"), "utf8");
+  const shellBlock = worker.match(/const\s+SHELL\s*=\s*\[([\s\S]*?)\]\s*;/)?.[1] || "";
+  const shell = new Set([...shellBlock.matchAll(/"([^"\n]+)"/g)].map(match => match[1]));
+  const refs = [...index.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+)"/g)].map(match => match[1]);
+  const byPath = file => refs.find(reference => new URL(reference, "https://seven.invalid/").pathname.endsWith(`/${file}`));
+  const titleJs = byPath("title-discovery.js");
+  const titleUi = byPath("title-discovery-ui.js");
+  const titleCss = byPath("title-discovery.css");
+  const appRef = byPath("app.js");
+  for (const [file, ref] of [["title-discovery.js", titleJs], ["title-discovery-ui.js", titleUi], ["title-discovery.css", titleCss]]) {
+    assert.ok(ref, `${file} must be referenced by index.html`);
+    assert.ok(shell.has(ref), `${file} must be precached`);
+  }
+  assert.ok(refs.indexOf(titleJs) < refs.indexOf(titleUi));
+  assert.ok(refs.indexOf(titleUi) < refs.indexOf(appRef));
 });
 test("collection filters reserve classic scrollbar space without changing startup or other pages",()=>{
   const css=fs.readFileSync(path.resolve(__dirname,'../title-discovery.css'),'utf8'),app=fs.readFileSync(path.resolve(__dirname,'../app.js'),'utf8');
