@@ -1,0 +1,38 @@
+Android keyboard viewport resize cannot redraw away the signup dialog
+autoplay keeps rotating if a mobile slide transition never settles
+confirmation dialogs are scoped, cancellable, keyboard accessible and required for destructive actions
+CSP forbids injected scripts and preserves only exact inline dashboard/download scripts
+desktop profile picker keeps a restrained center spotlight and no mobile poster
+details, replay and party playback are gated before any iframe is created
+development server serves hardened pages, delegates APIs and does not expose local credential files
+every settings category uses a deliberate, responsive page-heading grid
+every settings render captures safe fields before replacement and enhances after bindings
+home rerenders do not restart the mobile autoplay countdown
+late refresh completion cannot resurrect a locally signed-out session
+mobile artwork is one uncropped-feeling poster at a time with a clean handoff
+new classification assets ship before app code in the refreshed PWA shell
+opening a movie or series does not scroll Home before its details load
+opening a title renders before optional trailer and episode requests finish
+profile panel waits for the SEVEN ident, then rises into a curved lower sheet
+profile picker has a working add-profile tile and does not exceed five profiles
+profile picker uses real cinematic poster art without a blown-up app icon
+profile selection checks PIN first, then centers the selected avatar and waits for profile data
+profile-picker avatar focus and borders use SEVEN red rather than the browser blue ring
+service worker caches fallback art and updates in lockstep with the app
+settings assets are versioned and available in the offline app shell
+sign-in and sign-up forms expose loading and animated success states accessibly
+splash-exit.test.js
+splash-width.test.js
+startup only uses upcoming releases for the poster rotation when available
+the installed PWA receives the navigation-history fix from the versioned shell
+the launch ident and PWA files work from a project subpath
+the mobile bottom navigation stays viewport-fixed while the header is scrolled
+the player iframe is not sandboxed so streaming providers can load
+the procedural launch splash completes its reveal before the staggered handoff
+the recap tracker is included in the versioned online and offline app shell
+the redesigned selector assets are versioned for installed PWAs
+the redesigned settings hub keeps all seven working categories discoverable
+the updated Settings assets are available to online and offline app loads
+the versioned offline shell includes the sync engine, UI and styles
+Undo scripts, styles and all modified modules ship in the versioned app shell
+Watchlist caches and requests are scoped to the active account profile
