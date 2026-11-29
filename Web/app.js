@@ -410,6 +410,9 @@ function samplePlaybackWatchTime(currentTime) {
 window.addEventListener("pagehide", () => { void flushWatchTime(); void flushProfileWatchStats(true); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void flushWatchTime(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void flushProfileWatchStats(true); });
+window.addEventListener("pagehide", () => { saveProgressOutbox(); void flushProgressOutbox({ keepalive:true }); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { saveProgressOutbox(); void flushProgressOutbox({ keepalive:true }); } else resumeProgressOutbox(); });
+window.addEventListener("online", resumeProgressOutbox);
 function defaultAccount() { const name = state.user?.user_metadata?.display_name || state.user?.email?.split("@")[0] || "Main profile"; return { activeProfileId:null, onboardingComplete:true, onboardingStep:1, profiles:[{ id:"main", name, color:"#d3131c", kids:false }], preferences:{ ...DEFAULT_PREFERENCES } }; }
 const EMPTY_SECRET_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 function hydrateAccount() {
@@ -480,6 +483,7 @@ function persistSession(session, startedAt = sessionStartedAt(session)) {
   localStorage.setItem(SESSION_KEY, JSON.stringify({cookie_session:session.cookie_session===true,user:cachedUser,seven_started_at:startedAt,expires_at:session.expires_at}));
   reportAccountVisit();
   globalThis.window?.SEVENDevices?.start();
+  globalThis.scheduleProgressOutbox?.(0);
 }
 function clearSession() {
   sessionAuthGeneration++;
@@ -512,7 +516,7 @@ function clearSession() {
   state.account = defaultAccount();
   restoreActiveProfileSelection();
 }
-function signOut() { globalThis.window?.SEVENDevices?.logout(); clearSession(); resetAppNavigation(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.profileSettingsReturn = null; state.accountReturn = null; state.route = "home"; render(); }
+async function signOut() { await flushProgressOutbox({ timeout:3000 }); clearProgressOutbox(); globalThis.window?.SEVENDevices?.logout(); clearSession(); resetAppNavigation(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.profileSettingsReturn = null; state.accountReturn = null; state.route = "home"; render(); }
 function accessTokenExpiresSoon(session = state.session) { return !session?.access_token || !session.expires_at || Number(session.expires_at) * 1000 - Date.now() < 90 * 1000; }
 function scheduleSessionRefresh() { clearTimeout(sessionRefreshTimer); if (!sessionCanRefresh()) return; const delay = Math.max(30_000, Math.min(45 * 60 * 1000, Number(state.session.expires_at || 0) * 1000 - Date.now() - 90_000)); sessionRefreshTimer = setTimeout(async () => { try { await refreshSession(); } catch (error) { if ([400, 401, 403].includes(error.status)) clearSession(); } scheduleSessionRefresh(); }, delay); }
 async function withSessionRefreshLock(callback) {
@@ -562,6 +566,7 @@ async function restoreSession() {
   catch(error){if([400,401,403].includes(error.status)){clearSession();}else if(error.message==="Verification cancelled."){clearSession();void fetch("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{});}}
   hydrateAccount();await refreshParentAccessStatus();hydrateMyList();hydrateWatchlist();
   if(state.session){if(!accessTokenExpiresSoon())await Promise.allSettled([loadCloudProgress(),loadMyList(),loadAccountWatchlist()]);migrateLegacyProgress();scheduleSessionRefresh();}
+  globalThis.flushProgressOutbox?.();
 }
 function beginSessionRestore() {
   if (sessionRestorePromise) return sessionRestorePromise;
@@ -2024,7 +2029,7 @@ function continueRail(items) {
 function refreshHomeContinueRail() { const slot = document.querySelector("#continue-watching-slot"); if (!slot) return; const items = continueWatching(); slot.innerHTML = items.length ? continueRail(items) : ""; bindHomeRails(slot); bindContinueRailActions(slot); if (items.length) void repairContinuePosters(items); }
 function bindContinueRailActions(root = document) {
   root.querySelectorAll("[data-continue]").forEach(button => button.onclick = () => { if (!activeProfileId()) { state.route = "profiles"; render(); return; } const [type, id, season, episode] = button.dataset.continue.split(":"), item = { type, id:Number(id), season:Number(season) || undefined, episode:Number(episode) || undefined }, saved = JSON.parse(localStorage.getItem(watchKey(item)) || "{}"); state.player = { ...item, title:saved.title, overview:"", posterPath:saved.posterPath, genreIds:saved.genreIds || [], startAt:savedStart(item) }; state.route = "player"; render(); scrollToTop(); });
-  root.querySelectorAll("[data-remove-continue]").forEach(button => button.onclick = async () => { const [type, id, season, episode] = button.dataset.removeContinue.split(":"), item = { type, id:Number(id), season:Number(season), episode:Number(episode) }, key = watchKey(item); localStorage.removeItem(key); forgetAccountProgress(key); if (state.session) void localAPI(`/api/account/progress?key=${encodeURIComponent(key)}`, { method:"DELETE", headers:authorizedHeaders() }).catch(() => {}); render(); });
+  root.querySelectorAll("[data-remove-continue]").forEach(button => button.onclick = async () => { const [type, id, season, episode] = button.dataset.removeContinue.split(":"), item = { type, id:Number(id), season:Number(season), episode:Number(episode) }, key = watchKey(item); localStorage.removeItem(key); forgetAccountProgress(key); if (state.session) { queueProgressDeleteKey(key); void flushProgressOutbox(); } render(); });
 }
 function titleOpenPreview(type, id, trigger) {
   const cached = [
@@ -3638,7 +3643,7 @@ function renderWatchlist() {
 }
 function openWatchlist() { state.watchlistReturn = state.route; state.route = "watchlist"; scrollToTop(); render(); }
 function openHistoryItem(key) { const profileId=activeProfileId();if(!profileId||!String(key).startsWith(`seven-progress-${profileId}-`)){if(!profileId){state.route="profiles";render();}return;}const saved = JSON.parse(localStorage.getItem(key) || "{}"), item = { type:saved.type, id:Number(saved.id), season:Number(saved.season) || undefined, episode:Number(saved.episode) || undefined, title:saved.title, overview:"", posterPath:saved.posterPath, genreIds:saved.genreIds || [], startAt:savedStart(saved) }; if (!item.type || !item.id) return; state.player = item; state.route = "player"; render(); scrollToTop(); }
-async function removeHistoryItem(key) { const profileId=activeProfileId();if(!profileId||!String(key).startsWith(`seven-progress-${profileId}-`)){if(!profileId){state.route="profiles";render();}return;}localStorage.removeItem(key); forgetAccountProgress(key); if (state.session) try { await localAPI(`/api/account/progress?key=${encodeURIComponent(key)}`, { method:"DELETE", headers:authorizedHeaders() }); } catch {} renderHistory(); }
+async function removeHistoryItem(key) { const profileId=activeProfileId();if(!profileId||!String(key).startsWith(`seven-progress-${profileId}-`)){if(!profileId){state.route="profiles";render();}return;}localStorage.removeItem(key); forgetAccountProgress(key); if (state.session) { queueProgressDeleteKey(key); void flushProgressOutbox(); } renderHistory(); }
 let authReturnFocus = null, authScrollY = 0;
 function closeAuthModal() {
   const modal = document.querySelector(".auth-modal");
@@ -4564,7 +4569,7 @@ function renderProfileSettingsContent() {
   document.querySelector("[data-view-history]")?.addEventListener("click", () => { state.historyReturn = "profile-settings"; state.route = "history"; render(); });
   document.querySelector("[data-liked-titles]")?.addEventListener("click", () => { state.route = "liked"; render(); });
   document.querySelector("[data-hidden-titles]")?.addEventListener("click", () => { state.route = "hidden"; render(); });
-  document.querySelector("[data-clear-history]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Remove viewing activity for ${profile.name || "this profile"}.`, {title:"Clear viewing history?",confirmLabel:"Clear history",danger:true})) return; const profileId = profile.id, prefix = `seven-progress-${profileId}-`; Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key)); forgetProfileProgress(profileId); await clearProfilePlaybackStats(profileId); if (state.session) try { await localAPI(`/api/account/progress?profile=${encodeURIComponent(profileId)}`, { method:"DELETE", headers:authorizedHeaders() }); } catch {} if (state.route === "profile-settings" && state.profileDraft?.id === profileId) renderProfileSettings(); });
+  document.querySelector("[data-clear-history]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Remove viewing activity for ${profile.name || "this profile"}.`, {title:"Clear viewing history?",confirmLabel:"Clear history",danger:true})) return; const profileId = profile.id, prefix = `seven-progress-${profileId}-`; Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key)); forgetProfileProgress(profileId); await clearProfilePlaybackStats(profileId); if (state.session) { queueProgressDeleteProfile(profileId); await flushProgressOutbox(); } if (state.route === "profile-settings" && state.profileDraft?.id === profileId) renderProfileSettings(); });
   if (category === "security") {
     if(globalThis.window?.SEVENDevices?.isMain(profile)) document.querySelector(".profile-category-actions")?.insertAdjacentHTML("afterbegin", accountAction("▣", "Manage devices", "View signed-in devices and revoke access", "data-manage-devices", "Manage"));
     document.querySelector(".profile-category-actions")?.insertAdjacentHTML("afterbegin", accountAction("⌁", "Change account password", "Use your current password to set a new one", "data-change-password", "Change"));
@@ -4572,7 +4577,7 @@ function renderProfileSettingsContent() {
   document.querySelector("[data-change-password]")?.addEventListener("click", showChangePassword);
   document.querySelector("[data-signout]")?.addEventListener("click", async () => { if (await window.SEVENSettingsUI.confirm("You’ll be signed out of SEVEN on this device.", {title:"Sign out?",confirmLabel:"Sign out",confirmAfterSeconds:3})) signOut(); });
   globalThis.window?.SEVENDevices?.bind();
-  document.querySelector("[data-remove-profile]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Delete ${profile.name || "this profile"} and its saved preferences.`, {title:"Delete profile?",confirmLabel:"Delete profile",danger:true})) return; const ownerId = accountWatchlistUserId(), wasActive = removeProfileFromState(profile.id); clearWatchlistCache(ownerId, profile.id); if (state.session && ownerId) void localAPI(`/api/account/watchlist?profile=${encodeURIComponent(profile.id)}&all=true`, { method:"DELETE", headers:authorizedHeaders() }).catch(() => {}); await saveAccount(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.route = wasActive ? "profiles" : state.profileSettingsReturn || "account"; state.profileSettingsReturn = null; render(); });
+  document.querySelector("[data-remove-profile]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Delete ${profile.name || "this profile"} and its saved preferences.`, {title:"Delete profile?",confirmLabel:"Delete profile",danger:true})) return; const ownerId = accountWatchlistUserId(), wasActive = removeProfileFromState(profile.id); clearWatchlistCache(ownerId, profile.id); if (state.session) { queueProgressDeleteProfile(profile.id); void flushProgressOutbox(); } if (state.session && ownerId) void localAPI(`/api/account/watchlist?profile=${encodeURIComponent(profile.id)}&all=true`, { method:"DELETE", headers:authorizedHeaders() }).catch(() => {}); await saveAccount(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.route = wasActive ? "profiles" : state.profileSettingsReturn || "account"; state.profileSettingsReturn = null; render(); });
   globalThis.window?.SEVENSettingsUI?.enhance();
 }
 function renderAccount() {
@@ -4590,7 +4595,7 @@ function renderAccount() {
   document.querySelector("[data-liked-titles]")?.addEventListener("click", () => { state.route = "liked"; scrollToTop(); render(); });
   document.querySelectorAll("[data-install-seven]").forEach(button => { if (!button.closest(".profile-settings-page")) button.addEventListener("click", showInstallSEVEN); });
   document.querySelectorAll("[data-pref]").forEach(field => field.onchange = async () => { if (field.dataset.pref === "startupSound") { try { localStorage.setItem(window.SplashSpec?.soundStorageKey || "seven.startup.sound", String(field.checked)); } catch { } return; } if (field.dataset.pref === "episodeAlerts" && field.checked && !await requestEpisodeAlerts()) field.checked = false; updateCurrentPreferences({ [field.dataset.pref]:field.type === "checkbox" ? field.checked : field.value }); await saveAccount(); if (field.dataset.pref === "episodeAlerts") notifyNewEpisodes(); if (["language", "maturity"].includes(field.dataset.pref)) { applyLocale(); try { await refreshCatalogForLanguage(); } catch { /* The saved setting is used by the next successful TMDB request. */ } } });
-  document.querySelector("[data-clear-history]")?.addEventListener("click", async () => { if (!confirm(`Clear viewing history for ${currentProfile()?.name || "this profile"}?`)) return; const profileId = activeProfileId(), prefix = `seven-progress-${profileId}-`; Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key)); forgetProfileProgress(profileId); await clearProfilePlaybackStats(profileId); if (state.session) try { await localAPI(`/api/account/progress?profile=${encodeURIComponent(profileId)}`, { method:"DELETE", headers:authorizedHeaders() }); } catch {} showAccount(); });
+  document.querySelector("[data-clear-history]")?.addEventListener("click", async () => { if (!confirm(`Clear viewing history for ${currentProfile()?.name || "this profile"}?`)) return; const profileId = activeProfileId(), prefix = `seven-progress-${profileId}-`; Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key)); forgetProfileProgress(profileId); await clearProfilePlaybackStats(profileId); if (state.session) { queueProgressDeleteProfile(profileId); await flushProgressOutbox(); } showAccount(); });
   document.querySelector("[data-change-password]")?.addEventListener("click", showChangePassword);
   document.querySelector("[data-signout]")?.addEventListener("click", signOut);
 }
@@ -4609,6 +4614,120 @@ function showInstallSEVEN() {
   document.querySelector("[data-close-install]").onclick = () => document.querySelector(".install-modal")?.remove();
   document.querySelector("[data-confirm-install]")?.addEventListener("click", async () => { const prompt = deferredInstallPrompt; if (!prompt) return; prompt.prompt(); await prompt.userChoice; deferredInstallPrompt = null; document.querySelector(".install-modal")?.remove(); });
 }
+const PROGRESS_OUTBOX_KEY = "seven.progress.outbox.v1";
+const PROGRESS_OUTBOX_LIMIT = 500;
+const PROGRESS_OUTBOX_BACKOFF = [2000, 5000, 15000, 60000, 300000];
+const progressOutbox = { items:null, timer:null, sending:false, paused401:false, lastError:null, lastSuccessAt:0 };
+function progressOutboxUser() { return state.user?.id || state.session?.user?.id || null; }
+function loadProgressOutbox() {
+  if (progressOutbox.items) return progressOutbox.items;
+  let rows = [];
+  try { rows = JSON.parse(localStorage.getItem(PROGRESS_OUTBOX_KEY) || "[]"); } catch {}
+  progressOutbox.items = (Array.isArray(rows) ? rows : []).filter(row => row && ["progress", "delete-key", "delete-profile"].includes(row.kind)).map(row => ({ ...row, attempts:Number(row.attempts) || 0, nextAt:Number(row.nextAt) || 0, at:Number(row.at) || Date.now() }));
+  return progressOutbox.items;
+}
+function saveProgressOutbox() {
+  const items = (progressOutbox.items || []).slice().sort((a, b) => (a.at || 0) - (b.at || 0));
+  while (items.length > PROGRESS_OUTBOX_LIMIT) { items.shift(); console.warn("[SEVEN] progress outbox dropped its oldest entry"); }
+  progressOutbox.items = items;
+  try { localStorage.setItem(PROGRESS_OUTBOX_KEY, JSON.stringify(items)); } catch {}
+}
+function clearProgressOutbox() { clearTimeout(progressOutbox.timer); progressOutbox.timer = null; progressOutbox.items = []; progressOutbox.paused401 = false; try { localStorage.removeItem(PROGRESS_OUTBOX_KEY); } catch {} }
+function scheduleProgressOutbox(delay = 1200) {
+  clearTimeout(progressOutbox.timer);
+  progressOutbox.timer = setTimeout(() => { progressOutbox.timer = null; void flushProgressOutbox(); }, Math.max(0, delay));
+}
+function enqueueProgressOutbox(entry) {
+  const user = progressOutboxUser();
+  if (!user || !state.session?.access_token) return false;
+  const items = loadProgressOutbox(), at = Date.now();
+  for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].user && items[i].user !== user) items.splice(i, 1);
+  const next = { ...entry, user, at, attempts:0, nextAt:0 };
+  if (next.kind === "progress") {
+    const existing = items.findIndex(item => item.kind === "progress" && item.contentKey === next.contentKey);
+    const deletion = items.findIndex(item => item.kind === "delete-key" && item.contentKey === next.contentKey);
+    if (deletion >= 0 && !next.manual) return false;
+    if (existing >= 0) {
+      const old = items[existing];
+      if (old.manual && !next.manual) return false;
+      if (old.payload?.is_watched === true && next.payload?.is_watched === false && !next.manual) {
+        next.payload = { ...next.payload, is_watched:true };
+        next.watched = true;
+      }
+      items.splice(existing, 1);
+    }
+    if (deletion >= 0) items.splice(deletion, 1);
+  } else if (next.kind === "delete-key") {
+    for (let i = items.length - 1; i >= 0; i -= 1) if ((items[i].kind === "progress" || items[i].kind === "delete-key") && items[i].contentKey === next.contentKey) items.splice(i, 1);
+  } else if (next.kind === "delete-profile") {
+    for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].profileId === next.profileId || items[i].contentKey?.startsWith(`seven-progress-${next.profileId}-`)) items.splice(i, 1);
+  } else return false;
+  items.push(next);
+  saveProgressOutbox();
+  scheduleProgressOutbox(next.manual || next.kind !== "progress" ? 0 : 1200);
+  return true;
+}
+function outboxBackoff(entry) {
+  const index = Math.max(0, Math.min(PROGRESS_OUTBOX_BACKOFF.length - 1, (Number(entry.attempts) || 1) - 1));
+  return PROGRESS_OUTBOX_BACKOFF[index];
+}
+async function sendProgressOutboxEntry(entry, keepalive) {
+  const headers = { "Content-Type":"application/json", ...authorizedHeaders() };
+  if (entry.kind === "progress") return localAPI("/api/account/progress", { method:"POST", headers, body:JSON.stringify(entry.payload), keepalive });
+  if (entry.kind === "delete-key") return localAPI(`/api/account/progress?key=${encodeURIComponent(entry.contentKey)}`, { method:"DELETE", headers, keepalive });
+  if (entry.kind === "delete-profile") return localAPI(`/api/account/progress?profile=${encodeURIComponent(entry.profileId)}`, { method:"DELETE", headers, keepalive });
+  throw Error("Unknown progress outbox entry.");
+}
+async function flushProgressOutbox({ keepalive = false, timeout = 0 } = {}) {
+  if (progressOutbox.sending || !progressOutboxUser() || !state.session?.access_token) return;
+  const work = (async () => {
+    progressOutbox.sending = true;
+    try {
+      while (true) {
+        const user = progressOutboxUser();
+        if (!user) break;
+        const pending = loadProgressOutbox().filter(item => item.user === user).sort((a, b) => (a.at || 0) - (b.at || 0));
+        if (!pending.length) break;
+        const entry = pending[0];
+        if (entry.nextAt && entry.nextAt > Date.now()) { scheduleProgressOutbox(entry.nextAt - Date.now()); break; }
+        try {
+          await sendProgressOutboxEntry(entry, keepalive);
+          progressOutbox.items = progressOutbox.items.filter(item => item !== entry);
+          progressOutbox.lastSuccessAt = Date.now();
+          progressOutbox.lastError = null;
+          progressOutbox.paused401 = false;
+          saveProgressOutbox();
+        } catch (error) {
+          const status = Number(error?.status) || 0;
+          if (status === 401) { progressOutbox.paused401 = true; progressOutbox.lastError = "Sign in to resume progress sync."; saveProgressOutbox(); break; }
+          if (status && status < 500 && status !== 408 && status !== 429) {
+            progressOutbox.items = progressOutbox.items.filter(item => item !== entry);
+            progressOutbox.lastError = `Dropped progress sync entry (${status}).`;
+            console.warn(`[SEVEN] dropped progress sync entry (${status})`);
+            saveProgressOutbox();
+            continue;
+          }
+          entry.attempts = (Number(entry.attempts) || 0) + 1;
+          entry.nextAt = Date.now() + outboxBackoff(entry);
+          progressOutbox.lastError = error?.message || "Progress sync is offline.";
+          saveProgressOutbox();
+          scheduleProgressOutbox(entry.nextAt - Date.now());
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    } finally {
+      progressOutbox.sending = false;
+      saveProgressOutbox();
+    }
+  })();
+  if (timeout) await Promise.race([work, new Promise(resolve => setTimeout(resolve, timeout))]);
+  else await work;
+}
+function resumeProgressOutbox() { progressOutbox.paused401 = false; scheduleProgressOutbox(0); }
+function progressSyncState() { const items = loadProgressOutbox(); return { pending:items.length, lastError:progressOutbox.lastError, lastSuccessAt:progressOutbox.lastSuccessAt }; }
+function queueProgressDeleteKey(key) { return enqueueProgressOutbox({ kind:"delete-key", contentKey:key }); }
+function queueProgressDeleteProfile(profileId) { return enqueueProgressOutbox({ kind:"delete-profile", profileId }); }
 function queueProgressSync(item, currentTime, duration, progress, immediate = false) {
   const contentKey = watchKey(item);
   if (!contentKey) return;
@@ -4617,20 +4736,11 @@ function queueProgressSync(item, currentTime, duration, progress, immediate = fa
   const isWatched = watchedAfterProgress(savedProgress(item), progress);
   const payload = { content_key:contentKey, content_type:item.type, tmdb_id:item.id, season:item.season || null, episode:item.episode || null, title:item.title || "Untitled", poster_path:item.posterPath || null, progress_seconds:currentTime, duration_seconds:duration, is_watched:isWatched, last_watched_at:new Date().toISOString() };
   upsertAccountProgress(payload);
-  if (immediate) {
-    clearTimeout(state.progressTimer); state.pendingProgress = null;
-    void localAPI("/api/account/progress", { method:"POST", headers:{ "Content-Type":"application/json", ...authorizedHeaders() }, body:JSON.stringify(payload) }).catch(() => {});
-    return;
-  }
   state.pendingProgress = payload;
   clearTimeout(state.progressTimer);
-  const pending = payload;
-  state.progressTimer = setTimeout(async () => {
-    if (!state.session || state.pendingProgress !== pending) return;
-    try { await localAPI("/api/account/progress", { method:"POST", headers:{ "Content-Type":"application/json", ...authorizedHeaders() }, body:JSON.stringify(pending) }); }
-    catch { /* Account progress remains available in this session and retries on the next update. */ }
-    if (state.pendingProgress === pending) state.pendingProgress = null;
-  }, 1200);
+  state.progressTimer = null;
+  enqueueProgressOutbox({ kind:"progress", contentKey, payload, watched:isWatched, manual:false });
+  scheduleProgressOutbox(immediate ? 0 : 1200);
 }
 function bindCommon() {
   const privacyLinks=document.querySelector('.footer-links');

@@ -7,9 +7,9 @@ const vm = require("node:vm");
 const app = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
 
 function extract(name) {
-  const inline = app.match(new RegExp(`function ${name}\\([^\\n]*\\) \\{[^\\n]*\\}`));
+  const inline = app.match(new RegExp(`(?:async )?function ${name}\\([^\\n]*\\) \\{[^\\n]*\\}`));
   if (inline) return inline[0];
-  const block = app.match(new RegExp(`function ${name}\\([^\\n]*\\)[\\s\\S]*?\\n\\}`));
+  const block = app.match(new RegExp(`(?:async )?function ${name}\\([^\\n]*\\)[\\s\\S]*?\\n\\}`));
   if (block) return block[0];
   const arrow = app.match(new RegExp(`const ${name} = [^\\n]*`));
   if (arrow) return arrow[0];
@@ -73,6 +73,26 @@ function epochContext() {
   };
   vm.createContext(context);
   vm.runInContext(`${extract("playbackDurationMatches")}\n${extract("beginPlaybackEpoch")}\n${extract("capturePlaybackEpoch")}\n${extract("watchKey")}\n${extract("savedProgress")}\n${extract("watchedAfterProgress")}\n${extract("recordPlaybackEvent")}\n${extract("handlePlaybackEnded")}\nglobalThis.watchKey = watchKey;`, context);
+  return context;
+}
+
+function outboxContext(handler) {
+  const context = {
+    localStorage: storage(),
+    state:{ user:{ id:"acct-a" }, session:{ access_token:"token-a" } },
+    progressOutbox:{ items:null, timer:null, sending:false, paused401:false, lastError:null, lastSuccessAt:0 },
+    PROGRESS_OUTBOX_KEY:"seven.progress.outbox.v1",
+    PROGRESS_OUTBOX_LIMIT:500,
+    PROGRESS_OUTBOX_BACKOFF:[2000, 5000, 15000, 60000, 300000],
+    authorizedHeaders:() => ({ Authorization:"Bearer token-a" }),
+    localAPI:handler,
+    setTimeout:(callback, delay) => { const timer = setTimeout(callback, Math.min(delay, 1)); timer.unref?.(); return timer; },
+    clearTimeout,
+    console,
+    Date
+  };
+  vm.createContext(context);
+  vm.runInContext(`${extract("progressOutboxUser")}\n${extract("loadProgressOutbox")}\n${extract("saveProgressOutbox")}\n${extract("clearProgressOutbox")}\n${extract("scheduleProgressOutbox")}\n${extract("enqueueProgressOutbox")}\n${extract("outboxBackoff")}\n${extract("sendProgressOutboxEntry")}\n${extract("flushProgressOutbox")}\n${extract("resumeProgressOutbox")}\n${extract("progressSyncState")}`, context);
   return context;
 }
 
@@ -344,26 +364,21 @@ test("three consecutive changed-duration samples move the baseline", () => {
   assert.equal(context.playbackEpochState.baselineDuration, 1200);
 });
 
-test("AUDIT 3a: an immediate sync failure is swallowed with no retry queue", { todo:"AUDIT 3a: confirmed bug - pendingProgress is cleared and there is no persistent retry queue" }, async () => {
+test("AUDIT 3a: a failed send stays in the persistent outbox for retry", async () => {
   let calls = 0;
-  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("queueProgressSync")], {
-    state:{ session:{ access_token:"fake" }, pendingProgress:null, progressTimer:null },
-    window:{ SEVENUndo:{ begin() {} } },
-    upsertAccountProgress:() => {},
-    authorizedHeaders:() => ({ Authorization:"Bearer fake" }),
-    localAPI:async () => { calls++; throw Error("offline"); },
-    setTimeout, clearTimeout
-  });
-  context.queueProgressSync({ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null }, 10, 2400, 1, true);
-  await Promise.resolve();
+  const context = outboxContext(async () => { calls += 1; throw Object.assign(Error("offline"), { status:500 }); });
+  context.enqueueProgressOutbox({ kind:"progress", contentKey:"seven-progress-p-main-tv-7-1-1", payload:{ content_key:"seven-progress-p-main-tv-7-1-1", progress_seconds:10, duration_seconds:2400, is_watched:false } });
+  await context.flushProgressOutbox();
   assert.equal(calls, 1);
-  assert.notEqual(context.state.pendingProgress, null);
+  assert.equal(context.progressSyncState().pending, 1);
+  assert.ok(context.localStorage.getItem("seven.progress.outbox.v1"));
 });
 
-test("AUDIT 3b: pagehide flushes watch time but not the pending progress POST", { todo:"AUDIT 3b: confirmed bug - no pending progress flush on pagehide/visibilitychange" }, () => {
-  const handler = app.match(/window\.addEventListener\("pagehide"[^\n]*/)?.[0] || "";
-  assert.match(handler, /flushWatchTime/);
-  assert.match(handler, /pendingProgress|queueProgressSync/);
+test("AUDIT 3b: pagehide persists and best-effort flushes the outbox", () => {
+  const handler = app.match(/window\.addEventListener\("pagehide", \(\) => \{ saveProgressOutbox\(\); void flushProgressOutbox\(\{ keepalive:true \}\); \}\);/)?.[0] || "";
+  assert.match(handler, /saveProgressOutbox/);
+  assert.match(handler, /flushProgressOutbox/);
+  assert.match(handler, /keepalive:true/);
 });
 
 test("AUDIT 9: deleting a profile leaves its progress keys behind", { todo:"AUDIT 9: confirmed bug - only the profile object and watchlist are removed" }, () => {
