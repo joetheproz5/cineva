@@ -96,6 +96,13 @@ let deferredInstallPrompt;
 const continuePosterRepairs = new Set();
 const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
 let profileGateLayoutAbortController = null;
+state.guestImportPending = null;
+state.guestImportPromptShown = false;
+const GUEST_IMPORT_POLICY = "ask";
+const GUEST_IMPORT_STORAGE_PREFIX = "seven.progress.guest-import.";
+function guestImportStorageKey(userId) { return `${GUEST_IMPORT_STORAGE_PREFIX}${userId}`; }
+function readPendingGuestImport(userId) { try { const saved = JSON.parse(localStorage.getItem(guestImportStorageKey(userId)) || "null"); return saved && Array.isArray(saved.keys) ? { userId:String(userId), keys:new Set(saved.keys), owner:saved.owner || null } : null; } catch { return null; } }
+function savePendingGuestImport(pending) { try { localStorage.setItem(guestImportStorageKey(pending.userId), JSON.stringify({ keys:[...pending.keys], owner:pending.owner || null })); } catch {} }
 // Page scroll locks are reference-counted by owner so a dialog, the mobile
 // search page, or a title overlay can never leave <body> permanently fixed.
 const pageScrollLockOwners = new Set();
@@ -459,11 +466,20 @@ function sessionStartedAt(session) { const saved = Number(session?.seven_started
 function flushWatchTypeChange() { void flushWatchTime(); playbackWatch.sample = null; if (playbackWatch.buffered < 0.5) { clearTimeout(playbackWatch.timer); playbackWatch.buffered = 0; playbackWatch.bufferType = null; playbackWatch.accessToken = null; playbackWatch.timer = null; } }
 function persistSession(session, startedAt = sessionStartedAt(session)) {
   const owner = localStorage.getItem(ACCOUNT_OWNER_KEY), incomingUser = session?.user?.id;
+  const localProgressKeys = Object.keys(localStorage).filter(key => key.startsWith("seven-progress-") || key.startsWith("cineva-progress-"));
+  if (incomingUser) {
+    const savedPending = readPendingGuestImport(incomingUser);
+    if (savedPending) state.guestImportPending = savedPending;
+    else if (owner !== incomingUser && localProgressKeys.length && !state.guestImportPending) {
+      state.guestImportPending = { userId:String(incomingUser), keys:new Set(localProgressKeys), owner:owner || null };
+      savePendingGuestImport(state.guestImportPending);
+      if (GUEST_IMPORT_POLICY !== "ask") resolveGuestImport(GUEST_IMPORT_POLICY === "add" ? "add" : "discard", false);
+    }
+  }
   if (owner && incomingUser && owner !== incomingUser) {
     sessionAuthGeneration++;
     void flushProfileWatchStats();
     clearTimeout(state.watchStatsSyncTimer); state.watchStatsSyncTimer = null; state.watchStatsSyncPending = false;
-    Object.keys(localStorage).filter(key => key.startsWith("seven-progress-") || key.startsWith("cineva-progress-")).forEach(key => localStorage.removeItem(key));
     localStorage.removeItem(MY_LIST_KEY);
     clearWatchlistCache(owner);
     state.accountProgress = [];
@@ -485,9 +501,45 @@ function persistSession(session, startedAt = sessionStartedAt(session)) {
   reportAccountVisit();
   globalThis.window?.SEVENDevices?.start();
   globalThis.scheduleProgressOutbox?.(0);
+  if (state.guestImportPending && GUEST_IMPORT_POLICY === "ask") setTimeout(showGuestImportPrompt, 0);
+}
+function resolveGuestImport(choice, closeSheet = true) {
+  const pending = state.guestImportPending;
+  if (!pending) return;
+  if (choice === "add") {
+    for (const key of pending.keys) {
+      let record = null;
+      try { record = JSON.parse(localStorage.getItem(key) || "null"); } catch {}
+      if (!record || typeof record !== "object") continue;
+      enqueueProgressOutbox({ kind:"progress", contentKey:key, payload:progressPayloadFromRecord({ ...record, key }), watched:watchedAfterProgress(record, playbackProgressPercent(record)), manual:true });
+    }
+  } else {
+    for (const key of pending.keys) localStorage.removeItem(key);
+  }
+  state.guestImportPending = null;
+  state.guestImportPromptShown = true;
+  try { localStorage.removeItem(guestImportStorageKey(pending.userId)); } catch {}
+  if (closeSheet) document.querySelector(".guest-import-sheet")?.remove();
+  if (choice === "add" && activeProfileId()) void loadCloudProgress();
+}
+function showGuestImportPrompt() {
+  const pending = state.guestImportPending;
+  if (!pending || GUEST_IMPORT_POLICY !== "ask" || state.guestImportPromptShown || document.querySelector(".guest-import-sheet")) return;
+  state.guestImportPromptShown = true;
+  const overlay = document.createElement("div");
+  overlay.className = "modal seven-bottom-sheet guest-import-sheet";
+  overlay.innerHTML = `<div class="seven-bottom-sheet-panel" role="dialog" aria-modal="true" aria-labelledby="guest-import-title"><h2 id="guest-import-title">Add this device&#39;s viewing history to your account?</h2><p>We found viewing progress saved on this device. Add it to this account, or discard it.</p><div class="guest-import-actions"><button type="button" class="primary" data-guest-import-add>Add</button><button type="button" class="tonal" data-guest-import-discard>Discard</button></div></div>`;
+  document.body.append(overlay);
+  const sheet = window.SEVENBottomSheet?.open({ overlay, panel:overlay.querySelector(".seven-bottom-sheet-panel"), opener:document.activeElement });
+  overlay.querySelector("[data-guest-import-add]").onclick = () => { resolveGuestImport("add"); sheet?.close?.(); };
+  overlay.querySelector("[data-guest-import-discard]").onclick = () => { resolveGuestImport("discard"); sheet?.close?.(); };
 }
 function clearSession() {
   sessionAuthGeneration++;
+  const departingUser = state.user?.id || state.session?.user?.id;
+  if (departingUser) try { localStorage.removeItem(guestImportStorageKey(departingUser)); } catch {}
+  state.guestImportPending = null;
+  state.guestImportPromptShown = false;
   globalThis.window?.SEVENUndo?.clear();
   globalThis.window?.SEVENDevices?.stop();
   globalThis.window?.SEVENTrackerUI?.clear();
@@ -590,9 +642,30 @@ async function waitForSessionRestore() {
 }
 function accountProgressRecord(row) { const duration = Number(row.duration_seconds) || 0, currentTime = Number(row.progress_seconds) || 0; return { key:row.content_key, currentTime, duration, progress:duration > 0 ? Math.min(100, currentTime / duration * 100) : 0, watched:Boolean(row.is_watched), type:row.content_type, id:Number(row.tmdb_id), season:Number(row.season) || null, episode:Number(row.episode) || null, title:row.title || "Untitled", posterPath:row.poster_path || null, lastWatchedAt:row.last_watched_at || new Date().toISOString() }; }
 function upsertAccountProgress(row) { const profileId = activeProfileId(); if (!state.session || !profileId || !row.content_key?.startsWith(`seven-progress-${profileId}-`)) return; const record = accountProgressRecord(row); state.accountProgress = [record, ...state.accountProgress.filter(item => item.key !== record.key)].sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)); }
-function localProgressForProfile(profileId) { const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "null"); return record && typeof record === "object" ? { ...record, key } : null; } catch { return null; } }).filter(row => row?.type && Number(row.id) > 0); }
+function localProgressForProfile(profileId) { const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix) && progressKeyVisible(key)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "null"); return record && typeof record === "object" ? { ...record, key } : null; } catch { return null; } }).filter(row => row?.type && Number(row.id) > 0); }
 function mergeProfileProgress(profileId, ...lists) { const prefix = `seven-progress-${profileId}-`, merged = new Map(); for (const row of lists.flat()) { if (!row?.key?.startsWith(prefix) || !row.type || !Number(row.id)) continue; const previous = merged.get(row.key), previousAt = Date.parse(previous?.lastWatchedAt || "") || 0, rowAt = Date.parse(row.lastWatchedAt || "") || 0; if (!previous || rowAt >= previousAt) merged.set(row.key, row); } const rows = [...merged.values()].sort((a, b) => (Date.parse(b.lastWatchedAt || "") || 0) - (Date.parse(a.lastWatchedAt || "") || 0)); rows.forEach(row => { try { localStorage.setItem(row.key, JSON.stringify(row)); } catch {} }); return rows; }
-async function loadCloudProgress() { const profileId = activeProfileId(); if (!profileId) return []; const ownerId = state.user?.id || state.session?.user?.id || null, prefix = `seven-progress-${profileId}-`; state.accountProgress = mergeProfileProgress(profileId, state.accountProgress.filter(row => row.key?.startsWith(prefix)), localProgressForProfile(profileId)); let rows; try { rows = await localAPI("/api/account/progress", { headers:authorizedHeaders() }); } catch (error) { if (activeProfileId() === profileId && state.route === "home") refreshHomeContinueRail(); throw error; } if (activeProfileId() !== profileId || (state.user?.id || state.session?.user?.id || null) !== ownerId) return []; const cloudRows = (Array.isArray(rows) ? rows : []).map(accountProgressRecord).filter(row => row.key?.startsWith(prefix) && row.type && row.id); state.accountProgress = mergeProfileProgress(profileId, localProgressForProfile(profileId), cloudRows); if (state.route === "home") refreshHomeContinueRail(); return state.accountProgress; }
+async function loadCloudProgress() {
+  const profileId = activeProfileId();
+  if (!profileId) return [];
+  const ownerId = state.user?.id || state.session?.user?.id || null, prefix = `seven-progress-${profileId}-`;
+  const localRows = localProgressForProfile(profileId);
+  state.accountProgress = mergeProfileProgress(profileId, state.accountProgress.filter(row => row.key?.startsWith(prefix)), localRows);
+  let rows;
+  try { rows = await localAPI("/api/account/progress", { headers:authorizedHeaders() }); }
+  catch (error) { if (activeProfileId() === profileId && state.route === "home") refreshHomeContinueRail(); throw error; }
+  if (activeProfileId() !== profileId || (state.user?.id || state.session?.user?.id || null) !== ownerId) return [];
+  const cloudRows = (Array.isArray(rows) ? rows : []).map(accountProgressRecord).filter(row => row.key?.startsWith(prefix) && row.type && row.id);
+  state.accountProgress = mergeProfileProgress(profileId, localRows, cloudRows);
+  if (ownerId && state.session) {
+    const cloudByKey = new Map(cloudRows.map(row => [row.key, row]));
+    for (const local of localRows) {
+      const cloud = cloudByKey.get(local.key);
+      if (progressNeedsPush(local, cloud)) enqueueProgressOutbox({ kind:"progress", contentKey:local.key, payload:progressPayloadFromRecord(local), watched:watchedAfterProgress(local, playbackProgressPercent(local)), manual:false });
+    }
+  }
+  if (state.route === "home") refreshHomeContinueRail();
+  return state.accountProgress;
+}
 function listKey(item) { return `${item.profileId}:${item.type}:${item.id}`; }
 function listRecord(row) { return { profileId:row.profileId || row.profile_id || "main", type:row.type || row.content_type, id:Number(row.id || row.tmdb_id), title:row.title || "Untitled", poster_path:row.poster_path || row.posterPath || null, backdrop_path:row.backdrop_path || row.backdropPath || null, release_date:row.release_date || row.releaseDate || null, vote_average:Number(row.vote_average || row.voteAverage) || 0, addedAt:row.addedAt || row.added_at || new Date().toISOString() }; }
 function hydrateMyList() { if (!activeProfileId()) { state.myList = []; return; } const owner = localStorage.getItem(ACCOUNT_OWNER_KEY); if (owner && (!state.user?.id || owner !== state.user.id)) { state.myList = []; return; } try { state.myList = JSON.parse(localStorage.getItem(MY_LIST_KEY) || "[]").map(listRecord).filter(item => item.type && item.id); } catch { state.myList = []; } }
@@ -1938,8 +2011,14 @@ function newEpisodeRail(items) {
 }
 function card(item, rank = 0) { if (!contentAllowed(item)) return ""; return `<article class="card ${rank ? "ranked-card" : ""}"><button class="card-open" data-open="${item.type}:${item.id}" aria-label="More about ${escapeHTML(titleOf(item))}"><span class="poster-wrap"><img src="${posterOf(item)}" alt="" loading="lazy"><span class="card-shade"></span><i>${item.type === "tv" ? "SERIES" : "MOVIE"}</i>${item.vote_average ? `<em class="card-score">★ ${item.vote_average.toFixed(1)}</em>` : ""}<strong class="card-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></strong></span><span class="card-copy ${rank ? "ranked-copy" : ""}">${rank ? `<em class="card-rank" aria-label="Rank ${rank}">${String(rank).padStart(2, "0")}</em>` : ""}<b>${escapeHTML(titleOf(item))}</b><small>${yearOf(item) || "New"} · ${item.type === "tv" ? "Series" : "Movie"}</small></span></button>${watchlistAction(item, "card")}</article>`; }
 function mobileSearchCard(item) { return `<button class="msearch-card" data-open="${item.type}:${item.id}"><span class="msearch-poster"><img src="${posterOf(item)}" alt="" loading="lazy"><i>${item.type === "tv" ? "SERIES" : "MOVIE"}</i>${item.vote_average ? `<em>★ ${item.vote_average.toFixed(1)}</em>` : ""}</span><span class="msearch-copy"><b>${escapeHTML(titleOf(item))}</b><small>${yearOf(item) || "New"} · ${item.type === "tv" ? "Series" : "Movie"}</small></span></button>`; }
-function progressEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "null"); return record && typeof record === "object" ? { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) } : null; } catch { return null; } }).filter(Boolean); }
-function historyEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "{}"); return { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) }; } catch { return null; } }).filter(item => item?.title).sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)); }
+function parseProgressKey(key) { const match = String(key || "").match(/^seven-progress-(.+)-(movie|tv)-(\d+)-(\d+)-(\d+)$/); if (!match) return null; return { profileId:match[1], type:match[2], id:Number(match[3]), season:Number(match[4]), episode:Number(match[5]) }; }
+function progressKeyVisible(key) { return !state.guestImportPending?.keys?.has(key); }
+function progressNeedsPush(local, cloud) { const localAt = Date.parse(local?.lastWatchedAt || "") || 0, cloudAt = Date.parse(cloud?.lastWatchedAt || "") || 0; return !cloud || localAt > cloudAt; }
+function progressPayloadFromRecord(record) {
+  return { content_key:record.key, content_type:record.type, tmdb_id:Number(record.id), season:record.season || null, episode:record.episode || null, title:record.title || "Untitled", poster_path:record.posterPath || null, progress_seconds:Number(record.currentTime) || 0, duration_seconds:Number(record.duration) || 0, is_watched:watchedAfterProgress(record, playbackProgressPercent(record)), last_watched_at:record.lastWatchedAt || new Date().toISOString() };
+}
+function progressEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix) && progressKeyVisible(key)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "null"); return record && typeof record === "object" ? { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) } : null; } catch { return null; } }).filter(Boolean); }
+function historyEntries() { const profileId = activeProfileId(); if (!profileId) return []; const prefix = `seven-progress-${profileId}-`; return Object.keys(localStorage).filter(key => key.startsWith(prefix) && progressKeyVisible(key)).map(key => { try { const record = JSON.parse(localStorage.getItem(key) || "{}"); return { ...record, key, watched:watchedAfterProgress(record, playbackProgressPercent(record)) }; } catch { return null; } }).filter(item => item?.title).sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)); }
 function forgetAccountProgress(key) { state.accountProgress = state.accountProgress.filter(item => item.key !== key); }
 function forgetProfileProgress(profileId = activeProfileId()) { if (!profileId) return; const prefix = `seven-progress-${profileId}-`; state.accountProgress = state.accountProgress.filter(item => !item.key?.startsWith(prefix)); }
 function historyDate(value) { const date = new Date(value); return Number.isNaN(date.valueOf()) ? "Watched recently" : `Watched ${date.toLocaleDateString(undefined, { month:"short", day:"numeric" })}`; }
@@ -1957,7 +2036,7 @@ function profileStats() {
   }
   return { ...summary, genres:summary.genres.map(id => GENRES[Number(id)]).filter(Boolean).slice(0, 4) };
 }
-function savedProgress(item) { const key = watchKey(item); if (!key) return {}; try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; } }
+function savedProgress(item) { const key = watchKey(item); if (!key || !progressKeyVisible(key)) return {}; try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; } }
 function watchedAfterProgress(saved, progress) { return Boolean(saved?.watched) || Number(progress) >= 90; }
 function isWatched(item) { const saved = savedProgress(item); return watchedAfterProgress(saved, playbackProgressPercent(saved)); }
 function seasonZeroEpisodeCount(series) { const specials = (series?.seasons || []).find(season => Number(season.season_number) === 0); return Math.max(0, Number(specials?.episode_count) || 0); }

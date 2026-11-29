@@ -33,7 +33,7 @@ function storage(initial = {}) {
 }
 
 function run(functions, extra = {}) {
-  const context = { localStorage:storage(), state:{}, activeProfileId:() => "p-main", contentAllowed:() => true, console, ...extra };
+  const context = { localStorage:storage(), state:{}, activeProfileId:() => "p-main", contentAllowed:() => true, progressKeyVisible:() => true, console, ...extra };
   vm.createContext(context);
   vm.runInContext(`${functions.join("\n")}\nglobalThis.watchKey = typeof watchKey === "undefined" ? globalThis.watchKey : watchKey;`, context);
   return context;
@@ -52,6 +52,7 @@ function epochContext() {
       route: "player"
     },
     activeProfileId: () => "p-main",
+    progressKeyVisible: () => true,
     party: { role:"host" },
     samplePlaybackWatchTime: () => {},
     queueProgressSync: () => {},
@@ -116,15 +117,19 @@ test("AUDIT 1c: crossing to another account clears local progress before load", 
   assert.match(app, /function clearSession\(\)[\s\S]*?key\.startsWith\("seven-progress-"\)[\s\S]*?localStorage\.removeItem\(key\)/);
 });
 
-test("AUDIT 1c2: a real owner change clears progress and My List", () => {
-  const context = run([extract("persistSession")], {
+test("AUDIT 1c2: an owner change keeps progress only for the guest-import prompt and clears My List", () => {
+  const context = run([extract("guestImportStorageKey"), extract("readPendingGuestImport"), extract("savePendingGuestImport"), extract("persistSession")], {
     state:{ session:{ access_token:"fake-a" }, user:{ id:"acct-a" }, watchlistPending:new Set() },
     ACCOUNT_OWNER_KEY:"seven.account.owner",
     MY_LIST_KEY:"seven.my-list",
     SESSION_KEY:"seven.session",
+    GUEST_IMPORT_POLICY:"ask",
+    GUEST_IMPORT_STORAGE_PREFIX:"seven.progress.guest-import.",
     sessionStartedAt:() => 0,
     sessionAuthGeneration:0,
     clearTimeout:() => {},
+    setTimeout:() => 1,
+    showGuestImportPrompt:() => {},
     flushProfileWatchStats:() => {},
     flushWatchTypeChange:() => {},
     clearWatchlistCache:() => {},
@@ -135,18 +140,91 @@ test("AUDIT 1c2: a real owner change clears progress and My List", () => {
   context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record()));
   context.localStorage.setItem("seven.my-list", "[]");
   context.persistSession({ access_token:"fake-b", user:{ id:"acct-b" }, expires_at:9999999999 });
-  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+  assert.ok(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"));
+  assert.ok(context.state.guestImportPending);
   assert.equal(context.localStorage.getItem("seven.my-list"), null);
 });
 
-test("AUDIT 1e: sign-out retains account settings and per-profile watch stats", { todo:"AUDIT 1e: confirmed retention - clearSession removes progress/session but not seven.account.settings/owner" }, () => {
-  const clear = extract("clearSession");
-  assert.match(clear, /localStorage\.removeItem\(ACCOUNT_KEY\)|localStorage\.removeItem\(ACCOUNT_OWNER_KEY\)/);
+test("AUDIT 1e: guest intro reads retained account settings, so sign-out must keep them", () => {
+  const context = run([extract("launchIntroEnabled")], {
+    localStorage:storage(),
+    ACCOUNT_KEY:"seven.account.settings",
+    SESSION_KEY:"seven.session",
+    ACCOUNT_OWNER_KEY:"seven.account.owner",
+    ACTIVE_PROFILE_CHOICE_PREFIX:"seven.active-profile-choice.",
+    window:{ SplashSpec:{ soundStorageKey:"seven.startup.sound" } }
+  });
+  context.localStorage.setItem("seven.account.settings", JSON.stringify({ preferences:{ introEnabled:false }, profiles:[] }));
+  context.localStorage.setItem("seven.account.owner", "acct-a");
+  assert.equal(context.launchIntroEnabled(), false);
 });
 
-test("AUDIT 1d: guest progress is merged locally but never pushed on sign-in", { todo:"AUDIT 1d: confirmed gap - loadCloudProgress merges but does not upload local-only rows" }, () => {
-  const load = app.match(/async function loadCloudProgress\(\)[\s\S]*?\n\}/)?.[0] || "";
-  assert.match(load, /localAPI\(["'`]\/api\/account\/progress["'`],\s*\{\s*method:\s*["']POST/);
+test("AUDIT 1d: Add enqueues guest progress and Discard deletes it", () => {
+  const context = run([
+    extract("watchedAfterProgress"), extract("playbackProgressPercent"), extract("progressPayloadFromRecord"), extract("guestImportStorageKey"), extract("resolveGuestImport")
+  ], {
+    state:{ guestImportPending:{ userId:"acct-a", keys:new Set(["seven-progress-p-main-tv-7-1-1"]), owner:null }, guestImportPromptShown:false, accountProgress:[] },
+    localStorage:storage(),
+    GUEST_IMPORT_STORAGE_PREFIX:"seven.progress.guest-import.",
+    document:{ querySelector:() => null },
+    enqueueProgressOutbox:entry => { context.enqueued.push(entry); return true; },
+    loadCloudProgress:() => Promise.resolve(),
+    activeProfileId:() => "p-main"
+  });
+  context.enqueued = [];
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record({ currentTime:600 })));
+  context.resolveGuestImport("add");
+  assert.equal(context.enqueued.length, 1);
+  assert.ok(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"));
+  context.state.guestImportPending = { userId:"acct-a", keys:new Set(["seven-progress-p-main-tv-7-1-1"]), owner:null };
+  context.resolveGuestImport("discard");
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+});
+
+test("AUDIT 1g: account B sees none of A's records before choosing", () => {
+  const context = run([extract("guestImportStorageKey"), extract("readPendingGuestImport"), extract("savePendingGuestImport"), extract("persistSession"), extract("progressEntries")], {
+    state:{ session:{ access_token:"fake-a" }, user:{ id:"acct-a" }, watchlistPending:new Set() },
+    ACCOUNT_OWNER_KEY:"seven.account.owner", MY_LIST_KEY:"seven.my-list", SESSION_KEY:"seven.session",
+    GUEST_IMPORT_POLICY:"ask", GUEST_IMPORT_STORAGE_PREFIX:"seven.progress.guest-import.", sessionStartedAt:() => 0, sessionAuthGeneration:0,
+    clearTimeout:() => {}, setTimeout:() => 1, showGuestImportPrompt:() => {},
+    flushProfileWatchStats:() => {}, flushWatchTypeChange:() => {}, clearWatchlistCache:() => {},
+    reportAccountVisit:() => {}, window:{ SEVENDevices:{ start() {} } }
+  });
+  context.localStorage.setItem("seven.account.owner", "acct-a");
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record()));
+  context.persistSession({ access_token:"fake-b", user:{ id:"acct-b" }, expires_at:9999999999 });
+  context.progressKeyVisible = key => !context.state.guestImportPending?.keys?.has(key);
+  assert.deepEqual(Array.from(context.progressEntries()), []);
+});
+
+test("AUDIT 1h: the guest-import bottom sheet is shown once per pending import", () => {
+  let created = 0;
+  const control = { onclick:null };
+  const overlay = { className:"", innerHTML:"", querySelector:() => control, remove() {}, addEventListener() {} };
+  const context = run([extract("showGuestImportPrompt")], {
+    state:{ guestImportPending:{ userId:"acct-a", keys:new Set(["seven-progress-p-main-tv-7-1-1"]), owner:null }, guestImportPromptShown:false, guestImportPromptOpen:false },
+    GUEST_IMPORT_POLICY:"ask",
+    document:{ querySelector:() => null, createElement:() => { created += 1; return overlay; }, body:{ append() {} }, activeElement:null },
+    window:{ SEVENBottomSheet:{ open:() => ({ close() {} }) } }
+  });
+  context.showGuestImportPrompt();
+  context.showGuestImportPrompt();
+  assert.equal(created, 1);
+  assert.equal(context.state.guestImportPromptShown, true);
+});
+
+test("AUDIT 1f: pending guest-import records are hidden from signed-in reads", () => {
+  const context = run([extract("progressEntries")], { state:{}, progressKeyVisible:() => false });
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record()));
+  assert.deepEqual(Array.from(context.progressEntries()), []);
+});
+
+test("AUDIT 3c: local-newer progress is the only merge-time push candidate", () => {
+  const context = run([extract("progressNeedsPush")]);
+  const key = { lastWatchedAt:"2026-01-02T00:00:00.000Z" };
+  assert.equal(context.progressNeedsPush(key, { lastWatchedAt:"2026-01-01T00:00:00.000Z" }), true);
+  assert.equal(context.progressNeedsPush(key, { lastWatchedAt:"2026-01-03T00:00:00.000Z" }), false);
+  assert.equal(context.progressNeedsPush(key, null), true);
 });
 
 test("watchedAfterProgress is monotonic and uses the 90% threshold", () => {

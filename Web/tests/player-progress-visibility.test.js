@@ -44,6 +44,7 @@ function playbackContext() {
       route: "player"
     },
     activeProfileId: () => "p-main",
+    progressKeyVisible: () => true,
     party: { role:"host" },
     samplePlaybackWatchTime: () => {},
     queueProgressSync: () => {},
