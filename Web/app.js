@@ -534,6 +534,13 @@ function showGuestImportPrompt() {
   overlay.querySelector("[data-guest-import-add]").onclick = () => { resolveGuestImport("add"); sheet?.close?.(); };
   overlay.querySelector("[data-guest-import-discard]").onclick = () => { resolveGuestImport("discard"); sheet?.close?.(); };
 }
+function scrubAccountForGuest() {
+  const preferences = state.account?.preferences || {};
+  const safe = { preferences:{} };
+  if (typeof preferences.introEnabled === "boolean") safe.preferences.introEnabled = preferences.introEnabled;
+  try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify(safe)); } catch {}
+  try { localStorage.removeItem(ACCOUNT_OWNER_KEY); } catch {}
+}
 function clearSession() {
   sessionAuthGeneration++;
   const departingUser = state.user?.id || state.session?.user?.id;
@@ -564,6 +571,7 @@ function clearSession() {
   localStorage.removeItem(MY_LIST_KEY);
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem("seven.parent-access");
+  scrubAccountForGuest();
   state.session = null;
   state.user = null;
   state.account = defaultAccount();
