@@ -220,6 +220,7 @@ function applyLocale() {
 }
 const DEFAULT_PREFERENCES = { autoplayNext:false, autoplayPreviews:true, episodeAlerts:false, maturity:"18+", language:"English", familySafe:false, favoriteGenres:[], contentMix:"both", blockScary:false, searchEnabled:true, moviesEnabled:true, seriesEnabled:true, introEnabled:true, playerProvider:"cinesrc" };
 const PLAYER_PROVIDERS = Object.freeze(["cinesrc", "vidfast", "multiembed", "vidsrc", "2embed"]);
+const UP_NEXT_POLICY = "after-latest";
 const PREVIOUS_EPISODE_WATCHED_PERCENT = 50;
 const NEXT_EPISODE_CONFIRMATION_PERCENT = 25;
 function selectedPlayerProvider() { const activeParty = typeof party === "undefined" ? null : party, partyProvider = activeParty?.code && activeParty.role === "guest" && activeParty.following ? activeParty.provider : null; if (PLAYER_PROVIDERS.includes(partyProvider)) return partyProvider; const provider = currentPreferences().playerProvider; return PLAYER_PROVIDERS.includes(provider) ? provider : "cinesrc"; }
@@ -1959,9 +1960,64 @@ function profileStats() {
 function savedProgress(item) { const key = watchKey(item); if (!key) return {}; try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; } }
 function watchedAfterProgress(saved, progress) { return Boolean(saved?.watched) || Number(progress) >= 90; }
 function isWatched(item) { const saved = savedProgress(item); return watchedAfterProgress(saved, playbackProgressPercent(saved)); }
-function seriesTracking(series) { const entries = progressEntries().filter(item => item.type === "tv" && Number(item.id) === Number(series.id)), watched = entries.filter(item => watchedAfterProgress(item, playbackProgressPercent(item))), latest = [...entries].sort((a, b) => new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0))[0], resume = latest && !watchedAfterProgress(latest, playbackProgressPercent(latest)) && Number(latest.progress) < 90 && Number(latest.duration) > 0 && Number(latest.currentTime) > 0 ? latest : null; return { watched:watched.length, total:Number(series.number_of_episodes) || 0, latest, resume }; }
-function nextEpisodeInSeason(series) { const tracking = seriesTracking(series), episodes = state.episodes?.episodes || []; if (tracking.resume && Number(tracking.resume.season) === Number(state.selectedSeason)) { const index = episodes.findIndex(episode => Number(episode.episode_number) === Number(tracking.resume.episode)); return episodes.slice(index + 1).find(episode => !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })) || null; } return episodes.find(episode => !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })) || null; }
-async function loadSeriesNext(isCurrent = () => true) { const series = state.series; if (!series) return null; try { const tracking = seriesTracking(series), seasons = (series.seasons || []).filter(season => season.season_number > 0).sort((a, b) => a.season_number - b.season_number), selectedSeason = Number(state.selectedSeason), startSeason = Number(tracking.resume?.season || tracking.latest?.season || selectedSeason || seasons[0]?.season_number || 1), queue = seasons.filter(season => season.season_number >= startSeason); for (const season of queue) { if (!isCurrent()) return null; const data = Number(season.season_number) === selectedSeason ? state.episodes : await api(`tv/${series.id}/season/${season.season_number}`), episodes = data?.episodes || [], resumeIndex = tracking.resume && Number(tracking.resume.season) === Number(season.season_number) ? episodes.findIndex(item => Number(item.episode_number) === Number(tracking.resume.episode)) : -1, pool = resumeIndex >= 0 ? episodes.slice(resumeIndex + 1) : episodes, episode = pool.find(item => !isWatched({ type:"tv", id:series.id, season:season.season_number, episode:item.episode_number })); if (episode) { const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); if (isCurrent()) return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; return null; } } } catch { /* Fall back to the current season when episode metadata is unavailable. */ } if (isCurrent()) state.seriesNext = null; return state.seriesNext; }
+function seasonZeroEpisodeCount(series) { const specials = (series?.seasons || []).find(season => Number(season.season_number) === 0); return Math.max(0, Number(specials?.episode_count) || 0); }
+function releasedEpisode(series, season, episode, episodes = null) {
+  if (Number(season) <= 0) return false;
+  const list = episodes || (Number(state.episodesSeason) === Number(season) && Number(state.episodesSeriesId) === Number(series?.id) ? (state.episodes?.episodes || []) : []);
+  const metadata = list.find(item => Number(item.episode_number) === Number(episode));
+  const airDate = metadata?.air_date;
+  return !airDate || airDate <= new Date().toISOString().slice(0, 10);
+}
+function seriesTracking(series) {
+  const entries = progressEntries().filter(item => item.type === "tv" && Number(item.id) === Number(series.id));
+  const watchedEntries = entries.filter(item => Number(item.season) > 0 && releasedEpisode(series, item.season, item.episode) && watchedAfterProgress(item, playbackProgressPercent(item)));
+  const latest = [...entries].sort((a, b) => (new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)) || (Number(b.season) - Number(a.season)) || (Number(b.episode) - Number(a.episode)))[0];
+  const latestWatched = [...watchedEntries].sort((a, b) => (new Date(b.lastWatchedAt || 0) - new Date(a.lastWatchedAt || 0)) || (Number(b.season) - Number(a.season)) || (Number(b.episode) - Number(a.episode)))[0] || null;
+  const resume = latest && !watchedAfterProgress(latest, playbackProgressPercent(latest)) && Number(latest.progress) < 90 && Number(latest.duration) > 0 && Number(latest.currentTime) > 0 ? latest : null;
+  const total = Math.max(0, (Number(series.number_of_episodes) || 0) - seasonZeroEpisodeCount(series));
+  return { watched:Math.min(watchedEntries.length, total), total, latest, latestWatched, resume };
+}
+function nextEpisodeInSeason(series) {
+  const tracking = seriesTracking(series), episodes = (state.episodes?.episodes || []).filter(episode => releasedEpisode(series, state.selectedSeason, episode.episode_number));
+  if (!episodes.length) return null;
+  const unwatched = episode => !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number });
+  if (UP_NEXT_POLICY === "after-latest" && tracking.latestWatched && Number(tracking.latestWatched.season) === Number(state.selectedSeason)) {
+    const next = episodes.filter(episode => Number(episode.episode_number) > Number(tracking.latestWatched.episode)).find(unwatched);
+    if (next) return next;
+  } else if (UP_NEXT_POLICY === "first-gap" && tracking.resume && Number(tracking.resume.season) === Number(state.selectedSeason)) {
+    const index = episodes.findIndex(episode => Number(episode.episode_number) === Number(tracking.resume.episode));
+    const next = episodes.slice(index + 1).find(unwatched);
+    if (next) return next;
+  }
+  return episodes.find(unwatched) || null;
+}
+async function loadSeriesNext(isCurrent = () => true) {
+  const series = state.series;
+  if (!series) return null;
+  const seasons = (series.seasons || []).filter(season => season.season_number > 0).sort((a, b) => a.season_number - b.season_number);
+  const selectedSeason = Number(state.selectedSeason);
+  const scan = async (season, afterEpisode = null) => {
+    if (!isCurrent()) return null;
+    const data = Number(season.season_number) === selectedSeason ? state.episodes : await api(`tv/${series.id}/season/${season.season_number}`);
+    const episodes = (data?.episodes || []).filter(item => releasedEpisode(series, season.season_number, item.episode_number, data?.episodes || []));
+    const pool = afterEpisode == null ? episodes : episodes.filter(item => Number(item.episode_number) > Number(afterEpisode));
+    return pool.find(item => !isWatched({ type:"tv", id:series.id, season:season.season_number, episode:item.episode_number })) || null;
+  };
+  try {
+    const tracking = seriesTracking(series), latest = tracking.latestWatched;
+    const startSeason = Number(latest?.season || tracking.resume?.season || tracking.latest?.season || selectedSeason || seasons[0]?.season_number || 1);
+    for (const season of seasons.filter(item => item.season_number >= startSeason)) {
+      const episode = await scan(season, latest && Number(latest.season) === Number(season.season_number) ? latest.episode : null);
+      if (episode) { if (!isCurrent()) return null; const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; }
+    }
+    for (const season of seasons) {
+      const episode = await scan(season);
+      if (episode) { if (!isCurrent()) return null; const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; }
+    }
+  } catch { /* Fall back to the current season when episode metadata is unavailable. */ }
+  if (isCurrent()) state.seriesNext = null;
+  return state.seriesNext;
+}
 async function setEpisodeStatus(episode, watched) {
   if (!activeProfileId()) { state.route="profiles"; render(); return; }
   const series=state.series,season=state.selectedSeason,profile=activeProfileId();
@@ -4357,6 +4413,11 @@ function returnFromProfileEditor(savedNotice = "") {
 }
 function removeProfileFromState(profileId) {
   const wasActive=activeProfileId()===profileId;
+  const prefix=`seven-progress-${profileId}-`;
+  Object.keys(localStorage).filter(key=>key.startsWith(prefix)).forEach(key=>localStorage.removeItem(key));
+  state.accountProgress=state.accountProgress.filter(item=>!item.key?.startsWith(prefix));
+  if (typeof progressOutbox !== "undefined" && progressOutbox.items) { progressOutbox.items=progressOutbox.items.filter(item=>item.profileId!==profileId && !item.contentKey?.startsWith(prefix)); saveProgressOutbox(); }
+  if (typeof queueProgressDeleteProfile === "function") queueProgressDeleteProfile(profileId);
   state.account.profiles=state.account.profiles.filter(item=>item.id!==profileId);
   if(wasActive){clearActiveProfileChoice();state.accountProgress=[];state.myList=[];hydrateWatchlist();}
   return wasActive;
@@ -4577,7 +4638,7 @@ function renderProfileSettingsContent() {
   document.querySelector("[data-change-password]")?.addEventListener("click", showChangePassword);
   document.querySelector("[data-signout]")?.addEventListener("click", async () => { if (await window.SEVENSettingsUI.confirm("You’ll be signed out of SEVEN on this device.", {title:"Sign out?",confirmLabel:"Sign out",confirmAfterSeconds:3})) signOut(); });
   globalThis.window?.SEVENDevices?.bind();
-  document.querySelector("[data-remove-profile]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Delete ${profile.name || "this profile"} and its saved preferences.`, {title:"Delete profile?",confirmLabel:"Delete profile",danger:true})) return; const ownerId = accountWatchlistUserId(), wasActive = removeProfileFromState(profile.id); clearWatchlistCache(ownerId, profile.id); if (state.session) { queueProgressDeleteProfile(profile.id); void flushProgressOutbox(); } if (state.session && ownerId) void localAPI(`/api/account/watchlist?profile=${encodeURIComponent(profile.id)}&all=true`, { method:"DELETE", headers:authorizedHeaders() }).catch(() => {}); await saveAccount(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.route = wasActive ? "profiles" : state.profileSettingsReturn || "account"; state.profileSettingsReturn = null; render(); });
+  document.querySelector("[data-remove-profile]")?.addEventListener("click", async () => { if (!await window.SEVENSettingsUI.confirm(`Delete ${profile.name || "this profile"} and its saved preferences.`, {title:"Delete profile?",confirmLabel:"Delete profile",danger:true})) return; const ownerId = accountWatchlistUserId(), wasActive = removeProfileFromState(profile.id); clearWatchlistCache(ownerId, profile.id); if (state.session) void flushProgressOutbox(); if (state.session && ownerId) void localAPI(`/api/account/watchlist?profile=${encodeURIComponent(profile.id)}&all=true`, { method:"DELETE", headers:authorizedHeaders() }).catch(() => {}); await saveAccount(); state.profileDraft = null; state.profileEditorIsNew = null; state.profileSettingsCategory = null; state.route = wasActive ? "profiles" : state.profileSettingsReturn || "account"; state.profileSettingsReturn = null; render(); });
   globalThis.window?.SEVENSettingsUI?.enhance();
 }
 function renderAccount() {

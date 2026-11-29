@@ -145,6 +145,19 @@ test("delete-key retries and uses the existing DELETE endpoint", async () => {
   assert.equal(context.progressSyncState().pending, 0);
 });
 
+test("delete-profile replaces queued progress for that profile", async () => {
+  const calls = [];
+  const context = outboxContext(async (url, options) => { calls.push({ url, method:options.method }); return {}; });
+  context.enqueueProgressOutbox({ kind:"progress", contentKey:"seven-progress-p-main-tv-7-1-1", payload:payload("seven-progress-p-main-tv-7-1-1") });
+  context.enqueueProgressOutbox({ kind:"delete-profile", profileId:"p-main" });
+  assert.equal(context.progressOutbox.items.length, 1);
+  assert.equal(context.progressOutbox.items[0].kind, "delete-profile");
+  await context.flushProgressOutbox();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "DELETE");
+  assert.equal(decodeURIComponent(calls[0].url), "/api/account/progress?profile=p-main");
+});
+
 test("playback cannot replace a pending watched=true or manual entry", () => {
   const context = outboxContext(async () => ({}));
   context.enqueueProgressOutbox({ kind:"progress", contentKey:"seven-progress-p-main-tv-7-1-1", payload:payload("seven-progress-p-main-tv-7-1-1", true), watched:true, manual:true });

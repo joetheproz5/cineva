@@ -236,13 +236,15 @@ test("AUDIT 4b: a local row reappears when the cloud row was deleted", { todo:"A
   assert.equal(rows.length, 0);
 });
 
-test("seriesTracking counts season 0 and can exceed number_of_episodes", { todo:"AUDIT 7: confirmed bug - x of y can include specials and exceed total" }, () => {
+test("AUDIT 7: seriesTracking excludes season 0 and never exceeds the total", () => {
   const context = run([
     extract("watchedAfterProgress"),
     extract("playbackProgressPercent"),
     extract("progressEntries"),
+    extract("seasonZeroEpisodeCount"),
+    extract("releasedEpisode"),
     extract("seriesTracking")
-  ]);
+  ], { state:{ episodes:null, episodesSeason:null, episodesSeriesId:null } });
   const series = { id:7, number_of_episodes:2 };
   for (const [key, season, episode] of [["seven-progress-p-main-tv-7-1-1",1,1],["seven-progress-p-main-tv-7-1-2",1,2],["seven-progress-p-main-tv-7-0-1",0,1]]) {
     context.localStorage.setItem(key, JSON.stringify(record({ id:7, season, episode, currentTime:2400, duration:2400, progress:100, watched:true })));
@@ -252,17 +254,32 @@ test("seriesTracking counts season 0 and can exceed number_of_episodes", { todo:
   assert.ok(tracking.watched <= tracking.total);
 });
 
-test("AUDIT 7b: Continue sends E3 when E1, E2 and E4 are watched", { todo:"AUDIT 7b: confirmed behavior - it fills the earliest gap, not after the latest watched episode" }, () => {
+test("AUDIT 7b: Continue goes to the episode after the latest watched one", () => {
   const context = run([
     extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"),
     extract("playbackProgressPercent"), extract("isWatched"), extract("progressEntries"),
-    extract("seriesTracking"), extract("nextEpisodeInSeason")
-  ], { state:{ selectedSeason:1 } });
+    extract("seasonZeroEpisodeCount"), extract("releasedEpisode"), extract("seriesTracking"), extract("nextEpisodeInSeason")
+  ], { state:{ selectedSeason:1, episodes:null, episodesSeason:null, episodesSeriesId:null }, UP_NEXT_POLICY:"after-latest" });
   const series = { id:7, number_of_episodes:5 };
   for (const episode of [1, 2, 4]) context.localStorage.setItem(`seven-progress-p-main-tv-7-1-${episode}`, JSON.stringify(record({ id:7, episode, currentTime:2400, duration:2400, progress:100, watched:true })));
   context.state.series = series;
   context.state.episodes = { episodes:[1,2,3,4,5].map(episode => ({ episode_number:episode })) };
   assert.equal(context.nextEpisodeInSeason(series).episode_number, 5);
+});
+
+test("AUDIT 7c: unreleased episodes are excluded from watched counts and Next", () => {
+  const context = run([
+    extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("playbackProgressPercent"),
+    extract("isWatched"), extract("progressEntries"), extract("seasonZeroEpisodeCount"), extract("releasedEpisode"), extract("seriesTracking"), extract("nextEpisodeInSeason")
+  ], { state:{ selectedSeason:1, episodes:null, episodesSeason:null, episodesSeriesId:null }, UP_NEXT_POLICY:"after-latest" });
+  const series = { id:7, number_of_episodes:2 };
+  for (const episode of [1, 2]) context.localStorage.setItem(`seven-progress-p-main-tv-7-1-${episode}`, JSON.stringify(record({ id:7, episode, currentTime:2400, duration:2400, progress:100, watched:true })));
+  context.state.episodes = { episodes:[{ episode_number:1, air_date:"2020-01-01" }, { episode_number:2, air_date:"2099-01-01" }] };
+  context.state.episodesSeason = 1;
+  context.state.episodesSeriesId = 7;
+  const tracking = context.seriesTracking(series);
+  assert.equal(tracking.watched, 1);
+  assert.equal(context.nextEpisodeInSeason(series), null);
 });
 
 test("AUDIT 2: a late event stays with the episode epoch it was received in", () => {
@@ -381,7 +398,7 @@ test("AUDIT 3b: pagehide persists and best-effort flushes the outbox", () => {
   assert.match(handler, /keepalive:true/);
 });
 
-test("AUDIT 9: deleting a profile leaves its progress keys behind", { todo:"AUDIT 9: confirmed bug - only the profile object and watchlist are removed" }, () => {
+test("AUDIT 9: deleting a profile purges its progress keys", () => {
   const context = run([extract("removeProfileFromState")], {
     state:{ account:{ activeProfileId:"p-main", profiles:[{ id:"p-main" },{ id:"p-kids" }] }, accountProgress:[] },
     activeProfileId:() => "p-main",
