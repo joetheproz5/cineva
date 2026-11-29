@@ -1,0 +1,326 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const app = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
+
+function extract(name) {
+  const inline = app.match(new RegExp(`function ${name}\\([^\\n]*\\) \\{[^\\n]*\\}`));
+  if (inline) return inline[0];
+  const block = app.match(new RegExp(`function ${name}\\([^\\n]*\\)[\\s\\S]*?\\n\\}`));
+  if (block) return block[0];
+  const arrow = app.match(new RegExp(`const ${name} = [^\\n]*`));
+  if (arrow) return arrow[0];
+  throw new Error(`Could not extract ${name}`);
+}
+
+function storage(initial = {}) {
+  const value = {};
+  for (const [key, item] of Object.entries(initial)) value[key] = typeof item === "string" ? item : JSON.stringify(item);
+  for (const name of ["getItem", "setItem", "removeItem", "key"]) {
+    Object.defineProperty(value, name, {
+      enumerable: false,
+      value: name === "getItem" ? key => Object.prototype.hasOwnProperty.call(value, key) ? value[key] : null
+        : name === "setItem" ? (key, item) => { value[key] = String(item); }
+        : name === "removeItem" ? key => { delete value[key]; }
+        : index => Object.keys(value)[index]
+    });
+  }
+  Object.defineProperty(value, "length", { enumerable: false, get: () => Object.keys(value).length });
+  return value;
+}
+
+function run(functions, extra = {}) {
+  const context = { localStorage:storage(), state:{}, activeProfileId:() => "p-main", contentAllowed:() => true, console, ...extra };
+  vm.createContext(context);
+  vm.runInContext(`${functions.join("\n")}\nglobalThis.watchKey = typeof watchKey === "undefined" ? globalThis.watchKey : watchKey;`, context);
+  return context;
+}
+
+function record(overrides = {}) {
+  return { type:"tv", id:71712, season:1, episode:1, title:"Episode", currentTime:0, duration:2400, progress:0, watched:false, lastWatchedAt:"2026-01-01T00:00:00.000Z", ...overrides };
+}
+
+test("AUDIT 1a: built-in profile ids are not account-scoped", () => {
+  const context = run([extract("defaultAccount")], {
+    state:{ user:null },
+    DEFAULT_PREFERENCES:{}
+  });
+  assert.equal(context.defaultAccount().profiles[0].id, "main");
+  assert.doesNotMatch(context.defaultAccount().profiles[0].id, /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i);
+});
+
+test("AUDIT 1b: progress storage is scoped by profile only, not account", () => {
+  const context = run([extract("watchKey")]);
+  assert.equal(context.watchKey({ type:"tv", id:7, season:1, episode:2 }), "seven-progress-p-main-tv-7-1-2");
+  assert.doesNotMatch(context.watchKey({ type:"tv", id:7, season:1, episode:2 }), /acct|user|owner/);
+});
+
+test("AUDIT 1c: crossing to another account clears local progress before load", () => {
+  assert.match(app, /if \(owner && incomingUser && owner !== incomingUser\)[\s\S]*?key\.startsWith\("seven-progress-"\)[\s\S]*?localStorage\.removeItem\(key\)/);
+  assert.match(app, /function clearSession\(\)[\s\S]*?key\.startsWith\("seven-progress-"\)[\s\S]*?localStorage\.removeItem\(key\)/);
+});
+
+test("AUDIT 1c2: a real owner change clears progress and My List", () => {
+  const context = run([extract("persistSession")], {
+    state:{ session:{ access_token:"fake-a" }, user:{ id:"acct-a" }, watchlistPending:new Set() },
+    ACCOUNT_OWNER_KEY:"seven.account.owner",
+    MY_LIST_KEY:"seven.my-list",
+    SESSION_KEY:"seven.session",
+    sessionStartedAt:() => 0,
+    sessionAuthGeneration:0,
+    clearTimeout:() => {},
+    flushProfileWatchStats:() => {},
+    flushWatchTypeChange:() => {},
+    clearWatchlistCache:() => {},
+    reportAccountVisit:() => {},
+    window:{ SEVENDevices:{ start() {} } }
+  });
+  context.localStorage.setItem("seven.account.owner", "acct-a");
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record()));
+  context.localStorage.setItem("seven.my-list", "[]");
+  context.persistSession({ access_token:"fake-b", user:{ id:"acct-b" }, expires_at:9999999999 });
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+  assert.equal(context.localStorage.getItem("seven.my-list"), null);
+});
+
+test("AUDIT 1e: sign-out retains account settings and per-profile watch stats", { todo:"AUDIT 1e: confirmed retention - clearSession removes progress/session but not seven.account.settings/owner" }, () => {
+  const clear = extract("clearSession");
+  assert.match(clear, /localStorage\.removeItem\(ACCOUNT_KEY\)|localStorage\.removeItem\(ACCOUNT_OWNER_KEY\)/);
+});
+
+test("AUDIT 1d: guest progress is merged locally but never pushed on sign-in", { todo:"AUDIT 1d: confirmed gap - loadCloudProgress merges but does not upload local-only rows" }, () => {
+  const load = app.match(/async function loadCloudProgress\(\)[\s\S]*?\n\}/)?.[0] || "";
+  assert.match(load, /localAPI\(["'`]\/api\/account\/progress["'`],\s*\{\s*method:\s*["']POST/);
+});
+
+test("watchedAfterProgress is monotonic and uses the 90% threshold", () => {
+  const context = run([extract("watchedAfterProgress")]);
+  assert.equal(context.watchedAfterProgress({ watched:true, progress:0 }, 0), true);
+  assert.equal(context.watchedAfterProgress({ watched:false, progress:89.9 }, 89.9), false);
+  assert.equal(context.watchedAfterProgress({ watched:false, progress:90 }, 90), true);
+});
+
+test("savedStart resumes only between 5 seconds and duration minus 5", () => {
+  const context = run([extract("watchKey"), extract("savedStart")]);
+  const key = context.watchKey({ type:"tv", id:7, season:1, episode:1 });
+  const at = value => { context.localStorage.setItem(key, JSON.stringify(value)); return context.savedStart({ type:"tv", id:7, season:1, episode:1 }); };
+  assert.equal(at({ currentTime:0, duration:2400 }), 0);
+  assert.equal(at({ currentTime:4, duration:2400 }), 0);
+  assert.equal(at({ currentTime:5, duration:2400 }), 5);
+  assert.equal(at({ currentTime:2395, duration:2400 }), 0);
+  assert.equal(at({ currentTime:2394, duration:2400 }), 2394);
+  assert.equal(at({ currentTime:30, duration:0 }), 30);
+});
+
+test("next-episode handoff is 50% previous and 25% successor", () => {
+  const context = run([
+    extract("isDirectNextEpisode"),
+    extract("playbackProgressPercent"),
+    extract("shouldConfirmPreviousEpisode")
+  ], { PREVIOUS_EPISODE_WATCHED_PERCENT:50, NEXT_EPISODE_CONFIRMATION_PERCENT:25 });
+  const previous = { type:"tv", id:71712, season:1, episode:1 };
+  const next = { type:"tv", id:71712, season:1, episode:2 };
+  assert.equal(context.shouldConfirmPreviousEpisode(previous, next, { currentTime:1200, duration:2400 }, 25), true);
+  assert.equal(context.shouldConfirmPreviousEpisode(previous, next, { currentTime:1199, duration:2400 }, 25), false);
+  assert.equal(context.shouldConfirmPreviousEpisode(previous, next, { currentTime:1200, duration:2400 }, 24.9), false);
+  assert.equal(context.shouldConfirmPreviousEpisode(previous, { ...next, episode:3 }, { currentTime:1200, duration:2400 }, 60), false);
+});
+
+test("Continue Watching keeps a 22-minute episode exactly at 12 minutes", () => {
+  const context = run([
+    extract("watchedAfterProgress"),
+    extract("playbackProgressPercent"),
+    extract("continueWatching")
+  ], { state:{ session:{ access_token:"fake" }, accountProgress:[] } });
+  const item = { key:"seven-progress-p-main-tv-7-1-1", type:"tv", id:7, title:"Episode", duration:1320, currentTime:720, progress:54.5, watched:false, lastWatchedAt:"2026-01-01T00:00:00.000Z" };
+  context.state.accountProgress = [item];
+  assert.equal(context.continueWatching().length, 1);
+  item.currentTime = 900;
+  context.state.accountProgress = [item];
+  assert.equal(context.continueWatching().length, 0);
+  item.currentTime = 1140;
+  context.state.accountProgress = [item];
+  assert.equal(context.continueWatching().length, 0);
+});
+
+test("Continue Watching drops a finished 45-minute episode and a 91% movie", () => {
+  const context = run([
+    extract("watchedAfterProgress"),
+    extract("playbackProgressPercent"),
+    extract("continueWatching")
+  ], { state:{ session:{ access_token:"fake" }, accountProgress:[] } });
+  const episode = { key:"seven-progress-p-main-tv-7-1-1", type:"tv", id:7, title:"Finished", duration:2700, currentTime:2700, progress:100, watched:true, lastWatchedAt:"2026-01-01T00:00:00.000Z" };
+  const movie80 = { key:"seven-progress-p-main-movie-8-0-0", type:"movie", id:8, title:"Movie 80", duration:9000, currentTime:7200, progress:80, watched:false, lastWatchedAt:"2026-01-01T00:00:00.000Z" };
+  const movie91 = { key:"seven-progress-p-main-movie-9-0-0", type:"movie", id:9, title:"Movie 91", duration:9000, currentTime:8190, progress:91, watched:true, lastWatchedAt:"2026-01-01T00:00:00.000Z" };
+  context.state.accountProgress = [episode, movie80, movie91];
+  assert.deepEqual(Array.from(context.continueWatching(), item => item.title), ["Movie 80"]);
+});
+
+test("mergeProfileProgress is newest-wins and ignores another profile", () => {
+  const context = run([extract("mergeProfileProgress")]);
+  const old = record({ currentTime:600, progress:25, lastWatchedAt:"2026-01-01T00:00:00.000Z" });
+  const newer = record({ currentTime:1800, progress:75, lastWatchedAt:"2026-01-02T00:00:00.000Z" });
+  const other = record({ id:8, lastWatchedAt:"2026-01-03T00:00:00.000Z" });
+  const rows = context.mergeProfileProgress("p-main", [{ ...old, key:"seven-progress-p-main-tv-71712-1-1" }], [{ ...newer, key:"seven-progress-p-main-tv-71712-1-1" }, { ...other, key:"seven-progress-kids-tv-8-1-1" }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].currentTime, 1800);
+});
+
+test("AUDIT 4a: a newer false record wins over an older true record", { todo:"AUDIT 4a: confirmed risk - no server timestamp or is_watched monotonic merge" }, () => {
+  const context = run([extract("mergeProfileProgress")]);
+  const rows = context.mergeProfileProgress("p-main",
+    [{ ...record({ watched:true, progress:100, lastWatchedAt:"2026-01-01T00:00:00.000Z" }), key:"seven-progress-p-main-tv-71712-1-1" }],
+    [{ ...record({ watched:false, progress:10, lastWatchedAt:"2026-01-02T00:00:00.000Z" }), key:"seven-progress-p-main-tv-71712-1-1" }]);
+  assert.equal(rows[0].watched, true);
+});
+
+test("AUDIT 4b: a local row reappears when the cloud row was deleted", { todo:"AUDIT 4b: confirmed bug - no tombstone/deleted_at" }, () => {
+  const context = run([extract("mergeProfileProgress")]);
+  const rows = context.mergeProfileProgress("p-main", [{ ...record(), key:"seven-progress-p-main-tv-71712-1-1" }]);
+  assert.equal(rows.length, 0);
+});
+
+test("seriesTracking counts season 0 and can exceed number_of_episodes", { todo:"AUDIT 7: confirmed bug - x of y can include specials and exceed total" }, () => {
+  const context = run([
+    extract("watchedAfterProgress"),
+    extract("playbackProgressPercent"),
+    extract("progressEntries"),
+    extract("seriesTracking")
+  ]);
+  const series = { id:7, number_of_episodes:2 };
+  for (const [key, season, episode] of [["seven-progress-p-main-tv-7-1-1",1,1],["seven-progress-p-main-tv-7-1-2",1,2],["seven-progress-p-main-tv-7-0-1",0,1]]) {
+    context.localStorage.setItem(key, JSON.stringify(record({ id:7, season, episode, currentTime:2400, duration:2400, progress:100, watched:true })));
+  }
+  const tracking = context.seriesTracking(series);
+  assert.equal(tracking.watched, 2);
+  assert.ok(tracking.watched <= tracking.total);
+});
+
+test("AUDIT 7b: Continue sends E3 when E1, E2 and E4 are watched", { todo:"AUDIT 7b: confirmed behavior - it fills the earliest gap, not after the latest watched episode" }, () => {
+  const context = run([
+    extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"),
+    extract("playbackProgressPercent"), extract("isWatched"), extract("progressEntries"),
+    extract("seriesTracking"), extract("nextEpisodeInSeason")
+  ], { state:{ selectedSeason:1 } });
+  const series = { id:7, number_of_episodes:5 };
+  for (const episode of [1, 2, 4]) context.localStorage.setItem(`seven-progress-p-main-tv-7-1-${episode}`, JSON.stringify(record({ id:7, episode, currentTime:2400, duration:2400, progress:100, watched:true })));
+  context.state.series = series;
+  context.state.episodes = { episodes:[1,2,3,4,5].map(episode => ({ episode_number:episode })) };
+  assert.equal(context.nextEpisodeInSeason(series).episode_number, 5);
+});
+
+test("AUDIT 2: a late progress event is written to whatever state.player is current", { todo:"AUDIT 2: confirmed bug - recordPlaybackEvent resolves the key at call time, so a late same-iframe event can hit the new episode" }, () => {
+  const context = run([
+    extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"),
+    extract("recordPlaybackEvent")
+  ], {
+    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Old", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
+    party:{ role:"host" },
+    samplePlaybackWatchTime:() => {},
+    queueProgressSync:() => {},
+    shouldConfirmPreviousEpisode:() => false,
+    markEpisodeWatched:() => {},
+    isDirectNextEpisode:() => false,
+    document:{ querySelector:() => null },
+    lastPlayerProgress:null
+  });
+  context.state.player = { ...context.state.player, episode:2, title:"New" };
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:60, duration:2400 });
+  assert.ok(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"));
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-2"), null);
+});
+
+test("AUDIT 3a: an immediate sync failure is swallowed with no retry queue", { todo:"AUDIT 3a: confirmed bug - pendingProgress is cleared and there is no persistent retry queue" }, async () => {
+  let calls = 0;
+  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("queueProgressSync")], {
+    state:{ session:{ access_token:"fake" }, pendingProgress:null, progressTimer:null },
+    window:{ SEVENUndo:{ begin() {} } },
+    upsertAccountProgress:() => {},
+    authorizedHeaders:() => ({ Authorization:"Bearer fake" }),
+    localAPI:async () => { calls++; throw Error("offline"); },
+    setTimeout, clearTimeout
+  });
+  context.queueProgressSync({ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null }, 10, 2400, 1, true);
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  assert.notEqual(context.state.pendingProgress, null);
+});
+
+test("AUDIT 3b: pagehide flushes watch time but not the pending progress POST", { todo:"AUDIT 3b: confirmed bug - no pending progress flush on pagehide/visibilitychange" }, () => {
+  const handler = app.match(/window\.addEventListener\("pagehide"[^\n]*/)?.[0] || "";
+  assert.match(handler, /flushWatchTime/);
+  assert.match(handler, /pendingProgress|queueProgressSync/);
+});
+
+test("AUDIT 9: deleting a profile leaves its progress keys behind", { todo:"AUDIT 9: confirmed bug - only the profile object and watchlist are removed" }, () => {
+  const context = run([extract("removeProfileFromState")], {
+    state:{ account:{ activeProfileId:"p-main", profiles:[{ id:"p-main" },{ id:"p-kids" }] }, accountProgress:[] },
+    activeProfileId:() => "p-main",
+    clearActiveProfileChoice:() => {},
+    hydrateWatchlist:() => {}
+  });
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record()));
+  assert.equal(context.removeProfileFromState("p-main"), true);
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+});
+
+test("AUDIT 10a: zero duration is ignored instead of writing a bogus record", () => {
+  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
+    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
+    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
+    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
+    document:{ querySelector:() => null }, lastPlayerProgress:null
+  });
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:10, duration:0 });
+  assert.equal(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1"), null);
+});
+
+test("AUDIT 10b: a one-second duration is treated as a completed episode", { todo:"AUDIT 10b: confirmed risk - no minimum plausible duration" }, () => {
+  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
+    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
+    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
+    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
+    document:{ querySelector:() => null }, lastPlayerProgress:null
+  });
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1, duration:1 });
+  const saved = JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}");
+  assert.equal(saved.watched, false);
+});
+
+test("AUDIT 10c: a shrinking duration can flip an unfinished episode to watched", { todo:"AUDIT 10c: confirmed risk - progress is recomputed against whatever duration the provider now reports" }, () => {
+  const context = run([extract("watchKey"), extract("savedProgress"), extract("watchedAfterProgress"), extract("recordPlaybackEvent")], {
+    state:{ player:{ type:"tv", id:7, season:1, episode:1, title:"Episode", posterPath:null, genreIds:[] }, pendingEpisodeCompletion:null, route:"player" },
+    party:{ role:"host" }, samplePlaybackWatchTime:() => {}, queueProgressSync:() => {},
+    shouldConfirmPreviousEpisode:() => false, markEpisodeWatched:() => {}, isDirectNextEpisode:() => false,
+    document:{ querySelector:() => null }, lastPlayerProgress:null
+  });
+  context.localStorage.setItem("seven-progress-p-main-tv-7-1-1", JSON.stringify(record({ currentTime:1200, duration:2400, progress:50, watched:false })));
+  context.recordPlaybackEvent({ event:"timeupdate", currentTime:1200, duration:1200 });
+  const saved = JSON.parse(context.localStorage.getItem("seven-progress-p-main-tv-7-1-1") || "{}");
+  assert.equal(saved.watched, false);
+});
+
+test("provider message validation accepts CineSrc/VidFast and generic PLAYER_EVENT only", () => {
+  const security = require("../player-security.js");
+  const event = { type:"PLAYER_EVENT", data:{ event:"timeupdate", currentTime:60, duration:2400 } };
+  for (const provider of ["cinesrc", "vidfast", "vidsrc", "multiembed", "2embed"]) {
+    const iframe = { contentWindow:{} };
+    const trusted = security.isTrustedPlayerMessage({ origin:security.originFor(provider), source:iframe.contentWindow, data:event }, iframe, provider);
+    assert.equal(trusted, true, `${provider} generic PLAYER_EVENT`);
+  }
+  assert.equal(security.normalizePlayerEvent({ type:"multiembed:progress", currentTime:60, duration:2400 }), null);
+  assert.equal(security.normalizePlayerEvent({ type:"vidsrc:timeupdate", currentTime:60, duration:2400 }), null);
+  assert.equal(security.normalizePlayerEvent({ type:"2embed:timeupdate", currentTime:60, duration:2400 }), null);
+  assert.equal(security.playerCommandFrame("vidsrc"), null);
+  assert.equal(security.playerCommandFrame("multiembed"), null);
+});
+
+test("AUDIT 6: only CineSrc and VidFast have a poll/command path", () => {
+  const securitySource = fs.readFileSync(path.resolve(__dirname, "..", "player-security.js"), "utf8");
+  assert.match(app, /function startPlayerProgressPolling\(\) \{[\s\S]*?selectedPlayerProvider\(\) !== "cinesrc"/);
+  assert.match(securitySource, /function playerCommandFrame\(provider\)[\s\S]*?provider === "cinesrc" \|\| provider === "vidfast"/);
+  assert.doesNotMatch(app, /pollVidSrcProgress|pollMultiEmbedProgress|poll2EmbedProgress/);
+});
