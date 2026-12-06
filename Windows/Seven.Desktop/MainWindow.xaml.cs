@@ -39,6 +39,11 @@ public partial class MainWindow : Window
         "adblock-setup.log");
     private CoreWebView2BrowserExtension? _contentBlockerExtension;
     private CoreWebView2? _webViewCore;
+    private WebViewAudioShareBridge? _webViewAudioShareBridge;
+    private readonly DispatcherTimer _webViewAudioBridgeMonitor = new() { Interval = TimeSpan.FromMilliseconds(750) };
+    private bool _webViewAudioBridgeStarting;
+    private bool _webViewAudioBridgeAttemptedForPlayback;
+    private bool _isClosing;
     private MediaPlayer? _splashPlayer;
     private string? _startupOAuthCallback;
     private string? _pendingOAuthCallback;
@@ -83,6 +88,7 @@ public partial class MainWindow : Window
         CaptionBar.ContextMenu = captionMenu;
         _placementSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _placementSaveTimer.Tick += PlacementSaveTimer_Tick;
+        _webViewAudioBridgeMonitor.Tick += WebViewAudioBridgeMonitor_Tick;
         RestoreWindowPlacement();
         _restoringPlacement = false;
         LocationChanged += (_, _) => ScheduleWindowPlacementSave();
@@ -203,6 +209,7 @@ public partial class MainWindow : Window
 
             var core = Browser.CoreWebView2;
             _webViewCore = core;
+            core.IsDocumentPlayingAudioChanged += (_, _) => SyncWebViewAudioShareBridge();
             if (_browserExtensionsAvailable)
             {
                 try
@@ -247,6 +254,7 @@ public partial class MainWindow : Window
                     (Action)(() => SetPlayerFullscreen(containsFullscreenElement)));
             };
             Browser.Source = new Uri(AppUrl);
+            _webViewAudioBridgeMonitor.Start();
         }
         catch (Exception)
         {
@@ -766,8 +774,65 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        _isClosing = true;
         _placementSaveTimer.Stop();
+        _webViewAudioBridgeMonitor.Stop();
+        StopWebViewAudioShareBridge();
         SaveWindowPlacement();
+    }
+
+    private void WebViewAudioBridgeMonitor_Tick(object? sender, EventArgs e) => SyncWebViewAudioShareBridge();
+
+    private void SyncWebViewAudioShareBridge()
+    {
+        if (_isClosing) return;
+        var core = _webViewCore;
+        if (core is null) return;
+
+        if (!core.IsDocumentPlayingAudio)
+        {
+            _webViewAudioBridgeAttemptedForPlayback = false;
+            StopWebViewAudioShareBridge();
+            return;
+        }
+
+        if (_webViewAudioShareBridge is not null || _webViewAudioBridgeStarting || _webViewAudioBridgeAttemptedForPlayback)
+            return;
+
+        _webViewAudioBridgeAttemptedForPlayback = true;
+        _ = StartWebViewAudioShareBridgeAsync(core);
+    }
+
+    private async Task StartWebViewAudioShareBridgeAsync(CoreWebView2 core)
+    {
+        _webViewAudioBridgeStarting = true;
+        try
+        {
+            var (bridge, retry) = await WebViewAudioShareBridge.TryStartAsync(core);
+            if (_isClosing || !ReferenceEquals(_webViewCore, core) || !core.IsDocumentPlayingAudio)
+            {
+                bridge?.Dispose();
+                return;
+            }
+
+            _webViewAudioShareBridge = bridge;
+            if (bridge is null && retry)
+                _webViewAudioBridgeAttemptedForPlayback = false;
+        }
+        catch (Exception exception)
+        {
+            Trace.TraceWarning("SEVEN could not route WebView audio through the app audio session: {0}", exception.Message);
+        }
+        finally
+        {
+            _webViewAudioBridgeStarting = false;
+        }
+    }
+
+    private void StopWebViewAudioShareBridge()
+    {
+        _webViewAudioShareBridge?.Dispose();
+        _webViewAudioShareBridge = null;
     }
 
     private void PlacementSaveTimer_Tick(object? sender, EventArgs e)
