@@ -80,7 +80,7 @@ window.SEVENBottomSheet = (() => {
   }
   return { open };
 })();
-const APP_ROUTE_STATE_KEYS = ["movie", "series", "person", "personBackRoute", "player", "selectedSeason", "episodes", "episodesSeriesId", "episodesSeason", "seriesNext", "trailer", "search", "searchResults", "searchFilter", "searchView", "browse", "allCatalog", "exploreView", "mSearch", "mSearchReturn", "forYou", "historyReturn", "historyFilter", "myListReturn", "myListFilter", "myListSort", "watchlistReturn", "watchlistView", "trackerWeek", "watchlistFilter", "watchlistSort", "accountReturn", "profileDraft", "profileEditorIsNew", "profileSettingsCategory", "profileSettingsReturn", "onboardingStep", "onboardingDraft", "titleDiscovery", "franchise"];
+const APP_ROUTE_STATE_KEYS = ["movie", "series", "person", "personBackRoute", "player", "selectedSeason", "episodes", "episodesSeriesId", "episodesSeason", "seriesNext", "seriesNextSeriesId", "trailer", "search", "searchResults", "searchFilter", "searchView", "browse", "allCatalog", "exploreView", "mSearch", "mSearchReturn", "forYou", "historyReturn", "historyFilter", "myListReturn", "myListFilter", "myListSort", "watchlistReturn", "watchlistView", "trackerWeek", "watchlistFilter", "watchlistSort", "accountReturn", "profileDraft", "profileEditorIsNew", "profileSettingsCategory", "profileSettingsReturn", "onboardingStep", "onboardingDraft", "titleDiscovery", "franchise"];
 const SETTINGS_PAGE_TRANSITION = Object.freeze({ phoneBreakpointPx:768, phoneDurationMs:320, phoneEasing:"cubic-bezier(0.32,0.72,0,1)", desktopDurationMs:220, desktopEasing:"cubic-bezier(0.22,1,0.36,1)", desktopExitDurationMs:100, reducedDurationMs:100, safetyTimeoutMs:400, phoneOutgoingOffset:"-28%", phoneDimOpacity:0.3, desktopOffsetPx:12 });
 const appRouteSnapshots = new Map();
 let appNavigationIndex = 0, appNavigationReady = false, appNavigationRestoring = false, appNavigationIdentity = "";
@@ -94,7 +94,7 @@ let sessionRefreshPromise;
 let sessionRestorePromise = null;
 let deferredInstallPrompt;
 const continuePosterRepairs = new Set();
-const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, profileGateSelectionPending:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
+const state = { featured: null, featuredPool: [], featuredIndex: 0, heroTimer: null, catalog: {}, newEpisodes: [], releaseReminders: new Set(), releaseRemindersLoaded: false, releaseVapidKey: null, releaseVapidKeyPromise: null, route: "home", search: "", user: null, session: null, account: null, activeProfileSource:null, profileGateSelectionPending:null, accountProgress: [], myList: [], watchlist: [], watchlistOwnerId: null, watchlistProfileId: null, watchlistLoaded: false, watchlistLoading: false, watchlistLoadSequence:0, watchlistMutationVersion:0, watchlistError: null, watchlistFilter: "all", watchlistSort: "recent", watchlistPending: new Set(), watchlistTargets:new Map(), movie: null, person: null, personBackRoute: "home", trailer: null, seriesNextSeriesId:null, progressTimer: null, pendingProgress: null, playerContextKey: null, pendingEpisodeCompletion: null, startupReady: false, introAnimationComplete: false, introExitStarted: false, introSkipRequested:false, introHandle: null, introSafetyTimer: null, introScreenFadeTimer: null, footerScrollFrame: 0, watchStatsSyncTimer: null, watchStatsSyncPromise: null, watchStatsSyncPending: false };
 let profileGateLayoutAbortController = null;
 state.guestImportPending = null;
 state.guestImportPromptShown = false;
@@ -884,7 +884,7 @@ async function refreshUndoView() {
   if(document.querySelector('.modal:not(.tracker-episode-modal)')){state.undoViewDirty=true;return;}
   const modal=document.querySelector(".tracker-episode-modal");
   if(modal){const id=Number(modal.dataset.trackerSeries),season=Number(modal.querySelector("[data-tracker-season]")?.value);modal.querySelectorAll("[data-tracker-status]").forEach(button=>{const done=isWatched({type:"tv",id,season,episode:Number(button.dataset.trackerStatus)});button.setAttribute("aria-pressed",String(done));button.textContent=done?"Watched":"Mark watched";});void window.SEVENTrackerUI?.refresh();return;}
-  if(state.route==="series"){const scope=undoActionScope(),id=state.series?.id;await loadSeriesNext();if(state.route==="series"&&state.series?.id===id&&undoActionScope()===scope)renderSeries();return;}
+  if(state.route==="series"){const scope=undoActionScope(),id=state.series?.id;await loadSeriesNext();if(state.route==="series"&&state.series?.id===id&&undoActionScope()===scope)render();return;}
   render();
 }
 const favouriteMutations=new Set();
@@ -1664,10 +1664,26 @@ function restoreAppNavigation(event) {
   appNavigationIndex = index;
   appNavigationIdentity = snapshot.identity;
   if (inAppSettingsBack) settingsTransitionIntent.restoreScroll = { x:snapshot.scrollX, y:snapshot.scrollY };
+  const returningPlayer = state.route === "player" && state.player?.type === "tv" ? { ...state.player } : null;
   appNavigationRestoring = true;
   Object.assign(state, snapshot.values, { route:snapshot.route });
+  if (snapshot.route === "series" && returningPlayer && Number(state.series?.id) === Number(returningPlayer.id)) {
+    state.selectedSeason = Number(returningPlayer.season) || Number(state.selectedSeason) || 1;
+    state.seriesNext = null;
+    state.seriesNextSeriesId = null;
+  }
   render();
   appNavigationRestoring = false;
+  if (snapshot.route === "series" && !state.series?.titleLoading) {
+    const id = Number(state.series?.id), season = Number(state.selectedSeason) || 1;
+    const episodesReady = Number(state.episodesSeriesId) === id && Number(state.episodesSeason) === season && Array.isArray(state.episodes?.episodes);
+    const nextReady = Number(state.seriesNextSeriesId) === id;
+    if (id && (!episodesReady || !nextReady)) {
+      const request = state.titleOpenRequest = (state.titleOpenRequest || 0) + 1;
+      const scope = `${state.user?.id || "guest"}:${activeProfileId()}:${profileMaturity()}`;
+      loadSeriesTitleExtras(id, season, request, scope);
+    }
+  }
   if (!inAppSettingsBack) requestAnimationFrame(() => { window.scrollTo(snapshot.scrollX, snapshot.scrollY); syncHeaderScroll(); });
 }
 window.addEventListener("popstate", restoreAppNavigation);
@@ -2093,11 +2109,18 @@ function nextEpisodeInSeason(series) {
 async function loadSeriesNext(isCurrent = () => true) {
   const series = state.series;
   if (!series) return null;
+  const rememberNext = episode => {
+    if (!isCurrent()) return null;
+    state.seriesNext = episode;
+    state.seriesNextSeriesId = Number(series.id);
+    return episode;
+  };
   const seasons = (series.seasons || []).filter(season => season.season_number > 0).sort((a, b) => a.season_number - b.season_number);
   const selectedSeason = Number(state.selectedSeason);
   const scan = async (season, afterEpisode = null) => {
     if (!isCurrent()) return null;
-    const data = Number(season.season_number) === selectedSeason ? state.episodes : await api(`tv/${series.id}/season/${season.season_number}`);
+    const selectedEpisodesReady = Number(state.episodesSeriesId) === Number(series.id) && Number(state.episodesSeason) === selectedSeason;
+    const data = Number(season.season_number) === selectedSeason && selectedEpisodesReady ? state.episodes : await api(`tv/${series.id}/season/${season.season_number}`);
     const episodes = (data?.episodes || []).filter(item => releasedEpisode(series, season.season_number, item.episode_number, data?.episodes || []));
     const pool = afterEpisode == null ? episodes : episodes.filter(item => Number(item.episode_number) > Number(afterEpisode));
     return pool.find(item => !isWatched({ type:"tv", id:series.id, season:season.season_number, episode:item.episode_number })) || null;
@@ -2107,20 +2130,19 @@ async function loadSeriesNext(isCurrent = () => true) {
     const startSeason = Number(latest?.season || tracking.resume?.season || tracking.latest?.season || selectedSeason || seasons[0]?.season_number || 1);
     for (const season of seasons.filter(item => item.season_number >= startSeason)) {
       const episode = await scan(season, latest && Number(latest.season) === Number(season.season_number) ? latest.episode : null);
-      if (episode) { if (!isCurrent()) return null; const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; }
+      if (episode) { const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return rememberNext({ season:Number(season.season_number), episode, resume:resumeAt > 0 }); }
     }
     for (const season of seasons) {
       const episode = await scan(season);
-      if (episode) { if (!isCurrent()) return null; const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return state.seriesNext = { season:Number(season.season_number), episode, resume:resumeAt > 0 }; }
+      if (episode) { const resumeAt = savedStart({ type:"tv", id:series.id, season:season.season_number, episode:episode.episode_number }); return rememberNext({ season:Number(season.season_number), episode, resume:resumeAt > 0 }); }
     }
   } catch { /* Fall back to the current season when episode metadata is unavailable. */ }
-  if (isCurrent()) state.seriesNext = null;
-  return state.seriesNext;
+  return rememberNext(null);
 }
 async function setEpisodeStatus(episode, watched) {
   if (!activeProfileId()) { state.route="profiles"; render(); return; }
   const series=state.series,season=state.selectedSeason,profile=activeProfileId();
-  try { await window.SEVENTrackerUI.saveStatus(series,season,episode,watched,{allowGuest:true}); if(state.route==="series"&&Number(state.series?.id)===Number(series.id)&&activeProfileId()===profile){await loadSeriesNext();renderSeries();} }
+  try { await window.SEVENTrackerUI.saveStatus(series,season,episode,watched,{allowGuest:true}); if(state.route==="series"&&Number(state.series?.id)===Number(series.id)&&activeProfileId()===profile){await loadSeriesNext();render();} }
   catch(error){showToast(error.message||"Episode progress could not be saved.");}
 }
 async function resumeSeries(record) { state.selectedSeason = Number(record.season) || 1; await loadEpisodes(); playEpisode(Number(record.episode), true); }
@@ -2231,7 +2253,7 @@ async function openItem(type, id, trigger = null) {
     }
     const tracking = seriesTracking(item);
     state.selectedSeason = Number(tracking.resume?.season || tracking.latest?.season) || 1;
-    state.episodes = null; state.episodesSeriesId = null; state.episodesSeason = null; state.seriesNext = null;
+    state.episodes = null; state.episodesSeriesId = null; state.episodesSeason = null; state.seriesNext = null; state.seriesNextSeriesId = null;
     render(); scrollToTop();
     loadSeriesTitleExtras(item.id, Number(state.selectedSeason), request, scope);
     if (!state.trailer) loadTitleTrailerInBackground(type, item.id, request, scope);
@@ -2240,8 +2262,8 @@ async function openItem(type, id, trigger = null) {
 }
 function titleOpenRequestIsCurrent(request, scope, type, id) { return request === state.titleOpenRequest && scope === `${state.user?.id || "guest"}:${activeProfileId()}:${profileMaturity()}` && state.route === (type === "movie" ? "movie" : "series") && Number((type === "movie" ? state.movie : state.series)?.id) === Number(id); }
 function loadTitleTrailerInBackground(type, id, request, scope) { void loadTrailer(type, id).then(trailer => { if (!trailer || !titleOpenRequestIsCurrent(request, scope, type, id)) return; state.trailer = trailer; const actions = document.querySelector(".title-page-more-menu .title-more-menu-actions"); if (actions && !actions.querySelector("[data-trailer]")) { actions.insertAdjacentHTML("beforeend", trailerAction().replace('class="secondary"', 'class="title-menu-item"')); actions.querySelector("[data-trailer]")?.addEventListener("click", showTrailer); } }); }
-function loadSeriesTitleExtras(id, season, request, scope) { const isCurrent = () => titleOpenRequestIsCurrent(request, scope, "tv", id) && Number(state.selectedSeason) === Number(season), refresh = () => { const top = window.scrollY; renderSeries(); window.scrollTo(0, top); }; void (async () => { try { await loadEpisodes(); if (!isCurrent()) return; refresh(); await loadSeriesNext(isCurrent); if (isCurrent()) refresh(); } catch { if (!isCurrent()) return; state.episodes = { episodes:[] }; state.episodesSeriesId = Number(id); state.episodesSeason = Number(season); refresh(); } })(); }
-async function loadEpisodes() { const seriesId = Number(state.series.id), season = Number(state.selectedSeason), episodes = await api(`tv/${seriesId}/season/${season}`); if (Number(state.series?.id) === seriesId && Number(state.selectedSeason) === season) { state.episodes = episodes; state.episodesSeriesId = seriesId; state.episodesSeason = season; } return episodes; }
+function loadSeriesTitleExtras(id, season, request, scope) { const isCurrent = () => titleOpenRequestIsCurrent(request, scope, "tv", id) && Number(state.selectedSeason) === Number(season), episodesReady = () => Number(state.episodesSeriesId) === Number(id) && Number(state.episodesSeason) === Number(season) && Array.isArray(state.episodes?.episodes), refresh = () => { const top = window.scrollY; render(); window.scrollTo(0, top); }; void (async () => { try { if (!episodesReady()) await loadEpisodes(); if (!isCurrent()) return; refresh(); if (Number(state.seriesNextSeriesId) !== Number(id)) await loadSeriesNext(isCurrent); if (isCurrent()) refresh(); } catch { if (!isCurrent()) return; state.episodes = { episodes:[] }; state.episodesSeriesId = Number(id); state.episodesSeason = Number(season); refresh(); } })(); }
+async function loadEpisodes() { const seriesId = Number(state.series?.id), season = Number(state.selectedSeason); if (!seriesId || !season) return null; try { const episodes = await api(`tv/${seriesId}/season/${season}`); if (Number(state.series?.id) === seriesId && Number(state.selectedSeason) === season) { state.episodes = episodes; state.episodesSeriesId = seriesId; state.episodesSeason = season; } return episodes; } catch { if (Number(state.series?.id) === seriesId && Number(state.selectedSeason) === season) { state.episodes = { episodes:[] }; state.episodesSeriesId = seriesId; state.episodesSeason = season; } return null; } }
 function trailerFrom(videos) { return (videos?.results || []).find(video => video.site === "YouTube" && video.type === "Trailer") || (videos?.results || []).find(video => video.site === "YouTube") || null; }
 async function loadTrailer(type, id) { try { return trailerFrom(await api(`${type}/${id}/videos`)); } catch { return null; } }
 function trailerAction() { return state.trailer ? `<button class="secondary" data-trailer><svg class="title-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg><span>Trailer</span></button>` : ""; }
@@ -2267,7 +2289,7 @@ function titleDetailsSection(item, type) { const facts = [["Age rating", window.
 function titleSynopsisOverflow() { const synopsis = document.querySelector("[data-title-synopsis]"), more = document.querySelector("[data-title-synopsis-more]"); if (synopsis && more) { requestAnimationFrame(() => { if (synopsis.isConnected) more.hidden = synopsis.scrollHeight <= synopsis.clientHeight + 1; }); more.onclick = () => { const expanded = more.getAttribute("aria-expanded") === "true"; more.setAttribute("aria-expanded", String(!expanded)); synopsis.classList.toggle("is-expanded", !expanded); more.textContent = expanded ? "More" : "Less"; }; } const keywords = document.querySelector("[data-title-keywords]"), keywordsMore = document.querySelector("[data-title-keywords-more]"); if (keywords && keywordsMore) { requestAnimationFrame(() => { if (keywords.isConnected) keywordsMore.hidden = keywords.scrollHeight <= keywords.clientHeight + 1; }); keywordsMore.onclick = () => { const expanded = keywordsMore.getAttribute("aria-expanded") === "true"; keywordsMore.setAttribute("aria-expanded", String(!expanded)); keywords.classList.toggle("is-expanded", !expanded); keywordsMore.textContent = expanded ? "Show all" : "Show less"; }; } }
 let titlePageResizeBound = false;
 function updateTitlePageSizing() { document.querySelectorAll(".title-related-grid").forEach(grid => grid.style.setProperty("--title-card-count", cardsPerView())); document.querySelectorAll(".title-cast-rail").forEach(rail => { const track = rail.querySelector(".title-cast-track"); if (!track) return; rail.dataset.leftFade = String(track.scrollLeft > 1); rail.dataset.rightFade = String(track.scrollLeft + track.clientWidth < track.scrollWidth - 1); rail.querySelector(".title-cast-prev").disabled = track.scrollLeft <= 1; rail.querySelector(".title-cast-next").disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1; }); }
-function titlePageSharedBindings(type, item) { bindCommon(); titleSynopsisOverflow(); if (!titlePageResizeBound) { window.addEventListener("resize", updateTitlePageSizing, { passive:true }); titlePageResizeBound = true; } document.querySelectorAll("[data-title-show-more]").forEach(button => button.onclick = () => { titleRelatedVisible.set(button.dataset.titleShowMore, (titleRelatedVisible.get(button.dataset.titleShowMore) || 6) + 6); type === "movie" ? renderMovie() : renderSeries(); }); document.querySelectorAll(".title-cast-rail").forEach(rail => { const track = rail.querySelector(".title-cast-track"), update = () => { rail.dataset.leftFade = String(track.scrollLeft > 1); rail.dataset.rightFade = String(track.scrollLeft + track.clientWidth < track.scrollWidth - 1); rail.querySelector(".title-cast-prev").disabled = track.scrollLeft <= 1; rail.querySelector(".title-cast-next").disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1; }; update(); track.addEventListener("scroll", update, { passive:true }); rail.querySelector(".title-cast-prev").onclick = () => track.scrollBy({ left:-track.clientWidth * .82, behavior:"smooth" }); rail.querySelector(".title-cast-next").onclick = () => track.scrollBy({ left:track.clientWidth * .82, behavior:"smooth" }); }); updateTitlePageSizing(); document.querySelector("[data-toggle-my-list]")?.addEventListener("click", () => toggleMyList(item)); document.querySelector("[data-trailer]")?.addEventListener("click", showTrailer); document.querySelector("[data-hide-title]")?.addEventListener("click", () => hideTitle(item)); document.querySelector("[data-like-title]")?.addEventListener("click", () => likeTitle(item)); document.querySelector("[data-share-title]")?.addEventListener("click", () => shareTitle(item)); }
+function titlePageSharedBindings(type, item) { bindCommon(); titleSynopsisOverflow(); if (!titlePageResizeBound) { window.addEventListener("resize", updateTitlePageSizing, { passive:true }); titlePageResizeBound = true; } document.querySelectorAll("[data-title-show-more]").forEach(button => button.onclick = () => { titleRelatedVisible.set(button.dataset.titleShowMore, (titleRelatedVisible.get(button.dataset.titleShowMore) || 6) + 6); type === "movie" ? renderMovie() : render(); }); document.querySelectorAll(".title-cast-rail").forEach(rail => { const track = rail.querySelector(".title-cast-track"), update = () => { rail.dataset.leftFade = String(track.scrollLeft > 1); rail.dataset.rightFade = String(track.scrollLeft + track.clientWidth < track.scrollWidth - 1); rail.querySelector(".title-cast-prev").disabled = track.scrollLeft <= 1; rail.querySelector(".title-cast-next").disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1; }; update(); track.addEventListener("scroll", update, { passive:true }); rail.querySelector(".title-cast-prev").onclick = () => track.scrollBy({ left:-track.clientWidth * .82, behavior:"smooth" }); rail.querySelector(".title-cast-next").onclick = () => track.scrollBy({ left:track.clientWidth * .82, behavior:"smooth" }); }); updateTitlePageSizing(); document.querySelector("[data-toggle-my-list]")?.addEventListener("click", () => toggleMyList(item)); document.querySelector("[data-trailer]")?.addEventListener("click", showTrailer); document.querySelector("[data-hide-title]")?.addEventListener("click", () => hideTitle(item)); document.querySelector("[data-like-title]")?.addEventListener("click", () => likeTitle(item)); document.querySelector("[data-share-title]")?.addEventListener("click", () => shareTitle(item)); }
 function titleSeasonMenuMarkup(seasons) { return seasons.map(season => `<button type="button" role="menuitemradio" aria-checked="${Number(season.season_number) === Number(state.selectedSeason)}" data-season-option="${Number(season.season_number)}">Season ${Number(season.season_number)}</button>`).join(""); }
 let activeSeasonMenu = null;
 function closeSeasonMenu(restoreFocus = false) {
@@ -2313,7 +2335,7 @@ function openSeasonMenu(trigger, seasons) {
     state.selectedSeason = Number(option.dataset.seasonOption);
     close();
     await loadEpisodes();
-    if (state.route === "series" && Number(state.series?.id) === seriesId) renderSeries();
+    if (state.route === "series" && Number(state.series?.id) === seriesId) render();
   });
   layer.addEventListener("keydown", event => {
     const buttons = [...menu.querySelectorAll("button")];
@@ -2326,7 +2348,7 @@ function openSeasonMenu(trigger, seasons) {
   });
   menu.querySelector("button[aria-checked='true']")?.focus();
 }
-function bindSeriesTitlePage(series) { const seasons = (series.seasons || []).filter(season => season.season_number > 0); document.querySelectorAll("[data-series-season]").forEach(button => button.onclick = async () => { state.selectedSeason = Number(button.dataset.seriesSeason); await loadEpisodes(); renderSeries(); document.querySelector('[data-series-season][aria-current="true"]')?.scrollIntoView({ block:"nearest", inline:"nearest" }); }); const picker = document.querySelector("[data-season-picker]"); if (picker) picker.onclick = () => openSeasonMenu(picker, seasons); document.querySelectorAll("[data-play-episode]").forEach(button => button.onclick = () => playEpisode(Number(button.dataset.playEpisode), false)); document.querySelectorAll("[data-toggle-episode]").forEach(button => button.onclick = () => { const episode = (state.episodes?.episodes || []).find(value => Number(value.episode_number) === Number(button.dataset.toggleEpisode)); if (episode) setEpisodeStatus(episode, !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })); }); document.querySelectorAll("[data-play-series]").forEach(button => button.onclick = () => playSeriesEpisode(Number(button.dataset.season), Number(button.dataset.episode), false)); document.querySelector("[data-play-up-next]")?.addEventListener("click", button => playSeriesEpisode(Number(button.currentTarget.dataset.season), Number(button.currentTarget.dataset.episode), button.currentTarget.dataset.resume === "true")); document.querySelector("[data-resume-series]")?.addEventListener("click", () => resumeSeries(seriesTracking(series).resume)); }
+function bindSeriesTitlePage(series) { const seasons = (series.seasons || []).filter(season => season.season_number > 0); document.querySelectorAll("[data-series-season]").forEach(button => button.onclick = async () => { state.selectedSeason = Number(button.dataset.seriesSeason); await loadEpisodes(); render(); document.querySelector('[data-series-season][aria-current="true"]')?.scrollIntoView({ block:"nearest", inline:"nearest" }); }); const picker = document.querySelector("[data-season-picker]"); if (picker) picker.onclick = () => openSeasonMenu(picker, seasons); document.querySelectorAll("[data-play-episode]").forEach(button => button.onclick = () => playEpisode(Number(button.dataset.playEpisode), false)); document.querySelectorAll("[data-toggle-episode]").forEach(button => button.onclick = () => { const episode = (state.episodes?.episodes || []).find(value => Number(value.episode_number) === Number(button.dataset.toggleEpisode)); if (episode) setEpisodeStatus(episode, !isWatched({ type:"tv", id:series.id, season:state.selectedSeason, episode:episode.episode_number })); }); document.querySelectorAll("[data-play-series]").forEach(button => button.onclick = () => playSeriesEpisode(Number(button.dataset.season), Number(button.dataset.episode), false)); document.querySelector("[data-play-up-next]")?.addEventListener("click", button => playSeriesEpisode(Number(button.currentTarget.dataset.season), Number(button.currentTarget.dataset.episode), button.currentTarget.dataset.resume === "true")); document.querySelector("[data-resume-series]")?.addEventListener("click", () => resumeSeries(seriesTracking(series).resume)); }
 function creditType(credit) { return credit.media_type === "movie" || credit.title ? "movie" : "tv"; }
 function creditYear(credit) { return (credit.release_date || credit.first_air_date || "").slice(0, 4); }
 function personCreditData(person) {
