@@ -7,9 +7,9 @@ namespace Seven.Desktop;
 
 /// <summary>
 /// Mirrors WebView2's child-process audio through the SEVEN process audio session so
-/// Windows application-window capture can include it. If process-loopback capture
-/// cannot provide audible samples while the source audio sessions are muted, their original
-/// playback state is restored.
+/// Windows application-window capture can include it. The source is muted only after
+/// process-loopback capture proves it has audible samples, so a failed probe leaves
+/// normal playback untouched.
 /// </summary>
 internal sealed class WebViewAudioShareBridge : IDisposable
 {
@@ -67,15 +67,17 @@ internal sealed class WebViewAudioShareBridge : IDisposable
 
             player.Play();
             recorder.StartRecording();
-            bridge.MuteSourceSessions();
-
+            // Prove process-loopback capture is receiving the WebView's audio
+            // before muting the source sessions. Muting first can mute the
+            // loopback samples too, leaving Discord with silence.
             await Task.Delay(AudioProbeTimeout);
             if (Volatile.Read(ref bridge._hasAudibleSamples) == 0)
             {
                 bridge.Dispose();
-                return (null, false);
+                return (null, true);
             }
 
+            bridge.MuteSourceSessions();
             return (bridge, false);
         }
         catch
@@ -90,7 +92,7 @@ internal sealed class WebViewAudioShareBridge : IDisposable
                 DisposeSourceSessions(sourceSessions);
             }
 
-            return (null, false);
+            return (null, true);
         }
     }
 
@@ -150,8 +152,7 @@ internal sealed class WebViewAudioShareBridge : IDisposable
                         if (volume.Mute || volume.Volume <= 0)
                         {
                             session.Dispose();
-                            DisposeSourceSessions(matches);
-                            return null;
+                            continue;
                         }
 
                         matches.Add(new SourceAudioSession(session));

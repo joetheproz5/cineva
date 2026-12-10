@@ -43,6 +43,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _webViewAudioBridgeMonitor = new() { Interval = TimeSpan.FromMilliseconds(750) };
     private bool _webViewAudioBridgeStarting;
     private bool _webViewAudioBridgeAttemptedForPlayback;
+    private int _webViewAudioBridgeRetryCount;
+    private DateTime _webViewAudioBridgeRetryAfterUtc = DateTime.MinValue;
     private bool _isClosing;
     private MediaPlayer? _splashPlayer;
     private string? _startupOAuthCallback;
@@ -792,10 +794,13 @@ public partial class MainWindow : Window
         if (!core.IsDocumentPlayingAudio)
         {
             _webViewAudioBridgeAttemptedForPlayback = false;
+            _webViewAudioBridgeRetryCount = 0;
+            _webViewAudioBridgeRetryAfterUtc = DateTime.MinValue;
             StopWebViewAudioShareBridge();
             return;
         }
 
+        if (DateTime.UtcNow < _webViewAudioBridgeRetryAfterUtc) return;
         if (_webViewAudioShareBridge is not null || _webViewAudioBridgeStarting || _webViewAudioBridgeAttemptedForPlayback)
             return;
 
@@ -816,17 +821,34 @@ public partial class MainWindow : Window
             }
 
             _webViewAudioShareBridge = bridge;
-            if (bridge is null && retry)
+            if (bridge is not null)
+            {
+                _webViewAudioBridgeRetryCount = 0;
+                _webViewAudioBridgeRetryAfterUtc = DateTime.MinValue;
+            }
+            else if (retry)
+            {
+                ScheduleWebViewAudioBridgeRetry();
                 _webViewAudioBridgeAttemptedForPlayback = false;
+            }
         }
         catch (Exception exception)
         {
             Trace.TraceWarning("SEVEN could not route WebView audio through the app audio session: {0}", exception.Message);
+            ScheduleWebViewAudioBridgeRetry();
+            _webViewAudioBridgeAttemptedForPlayback = false;
         }
         finally
         {
             _webViewAudioBridgeStarting = false;
         }
+    }
+
+    private void ScheduleWebViewAudioBridgeRetry()
+    {
+        _webViewAudioBridgeRetryCount = Math.Min(_webViewAudioBridgeRetryCount + 1, 5);
+        var delaySeconds = Math.Min(15, 1 << (_webViewAudioBridgeRetryCount - 1));
+        _webViewAudioBridgeRetryAfterUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
     }
 
     private void StopWebViewAudioShareBridge()

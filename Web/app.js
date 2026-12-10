@@ -997,7 +997,7 @@ function nativeOAuthBridge() {
     return { start:() => { throw Error("This Android app version does not support Google or Discord sign-in. Install the latest SEVEN app, then try again."); } };
   }
   if (window.webkit?.messageHandlers?.sevenNativeAuth) return { start:url => window.webkit.messageHandlers.sevenNativeAuth.postMessage({ type:"startOAuth", url }) };
-  if (window.chrome?.webview) return { start:url => new Promise((resolve, reject) => {
+  if (window.chrome?.webview) return { desktop:true, start:url => new Promise((resolve, reject) => {
     const webview = window.chrome.webview;
     const requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     let settled = false;
@@ -1165,7 +1165,10 @@ async function startSocialOAuth(provider, mode) {
     }
     const redirect = nativeBridge ? "tv.seven.app://oauth/callback" : new URL("oauth-callback.html", document.baseURI).href;
     const authorize = new URL("/auth/v1/authorize", supabaseUrl); authorize.searchParams.set("provider",provider); authorize.searchParams.set("redirect_to",redirect); authorize.searchParams.set("code_challenge",challenge); authorize.searchParams.set("code_challenge_method","s256");
-    if (nativeBridge) await nativeBridge.start(authorize.href);
+    if (nativeBridge) {
+      await nativeBridge.start(authorize.href);
+      if (nativeBridge.desktop && message) message.textContent = "Finish signing in in your browser. If asked, choose Open SEVEN to return to the app.";
+    }
     else {
       pwaPopup.location.replace(authorize.href);
       clearInterval(pendingPwaOAuthTimer);
