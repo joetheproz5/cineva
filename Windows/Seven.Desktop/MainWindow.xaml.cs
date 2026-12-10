@@ -294,12 +294,13 @@ public partial class MainWindow : Window
                         && url.ValueKind == JsonValueKind.String
                         ? url.GetString()
                         : null;
-                    var launchSucceeded = authorizeUrl is not null
-                        && IsNativeOAuthAuthorizeUrl(authorizeUrl)
-                        && OpenExternal(new Uri(authorizeUrl));
+                    var authorizeUrlIsAllowed = authorizeUrl is not null && IsNativeOAuthAuthorizeUrl(authorizeUrl);
+                    var launchSucceeded = authorizeUrlIsAllowed && OpenExternal(new Uri(authorizeUrl!));
                     var launchError = launchSucceeded
                         ? null
-                        : "Could not open the sign-in window. Check that a default browser is installed, then try again.";
+                        : authorizeUrlIsAllowed
+                            ? "Could not open the sign-in window. Check that a default browser is installed, then try again."
+                            : "SEVEN rejected the sign-in return address. Update the app and try again.";
                     if (requestId is { Length: > 0 and <= 100 } && _webViewCore is { } webViewCore)
                     {
                         webViewCore.PostWebMessageAsJson(JsonSerializer.Serialize(new
@@ -336,9 +337,17 @@ public partial class MainWindow : Window
             || provider is not ("google" or "discord")
             || !values.TryGetValue("redirect_to", out var redirectRaw)
             || !Uri.TryCreate(redirectRaw, UriKind.Absolute, out var redirect)) return false;
-        return redirect.Scheme.Equals("tv.seven.app", StringComparison.OrdinalIgnoreCase)
+        var nativeCallback = redirect.Scheme.Equals("tv.seven.app", StringComparison.OrdinalIgnoreCase)
             && redirect.IdnHost.Equals("oauth", StringComparison.OrdinalIgnoreCase)
             && redirect.AbsolutePath.Equals("/callback", StringComparison.Ordinal);
+        var hostedCallback = redirect.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && redirect.IdnHost.Equals("seven-9fm.pages.dev", StringComparison.OrdinalIgnoreCase)
+            && redirect.IsDefaultPort
+            && redirect.UserInfo.Length == 0
+            && redirect.AbsolutePath.Equals("/oauth-callback.html", StringComparison.Ordinal)
+            && redirect.Query.Length == 0
+            && redirect.Fragment.Length == 0;
+        return nativeCallback || hostedCallback;
     }
 
     private static Dictionary<string, string> ParseQuery(string query)

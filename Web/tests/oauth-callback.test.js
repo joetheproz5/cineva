@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const web = path.resolve(__dirname, "..");
 const callbackScript = fs.readFileSync(path.join(web, "oauth-callback.js"), "utf8");
 const appScript = fs.readFileSync(path.join(web, "app.js"), "utf8");
+const windowsShell = fs.readFileSync(path.resolve(web, "..", "Windows", "Seven.Desktop", "MainWindow.xaml.cs"), "utf8");
 
 function runCallback({ search, opener = null, channelAck = false, hasBroadcastChannel = true }) {
   const elements = new Map(["#return-title", "#return-message", "#return-app", "#return-hint"].map(id => [id, {
@@ -93,6 +94,16 @@ test("Windows desktop uses the hosted callback and a user-activated SEVEN return
   assert.equal(result.history.replaced, "/oauth-callback.html");
   assert.equal(result.location.href.includes("oauth-code-1"), false);
   assert.equal(result.location.search, "");
+});
+
+test("Windows desktop accepts only the hosted SEVEN callback or the legacy app URI", () => {
+  assert.match(windowsShell, /redirect\.IdnHost\.Equals\("seven-9fm\.pages\.dev", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(windowsShell, /redirect\.AbsolutePath\.Equals\("\/oauth-callback\.html", StringComparison\.Ordinal\)/);
+  assert.match(windowsShell, /redirect\.IsDefaultPort/);
+  assert.match(windowsShell, /redirect\.Query\.Length == 0/);
+  assert.match(windowsShell, /redirect\.Fragment\.Length == 0/);
+  assert.match(windowsShell, /return nativeCallback \|\| hostedCallback;/);
+  assert.match(windowsShell, /SEVEN rejected the sign-in return address/);
 });
 
 test("the existing PWA opener still receives and closes its OAuth popup", () => {

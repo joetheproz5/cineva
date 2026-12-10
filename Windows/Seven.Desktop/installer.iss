@@ -1,5 +1,5 @@
 #define AppName "SEVEN"
-#define AppVersion "1.0.3"
+#define AppVersion "1.0.4"
 #define AppExecutable "SEVEN.exe"
 
 [Setup]
