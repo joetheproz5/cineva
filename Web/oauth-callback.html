@@ -4,9 +4,20 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <title>Returning to SEVEN</title>
-    <link rel="stylesheet" href="oauth-callback.css" />
-    <script src="oauth-callback.js?v=3" defer></script>
+    <meta name="theme-color" content="#090909" />
+    <title>Return to SEVEN</title>
+    <link rel="stylesheet" href="oauth-callback.css?v=1" />
+    <script src="oauth-callback.js?v=4" defer></script>
   </head>
-  <body><main><img src="assets/seven-wordmark-v2.png" alt="SEVEN" /><p>Finishing sign-in…</p></main></body>
+  <body>
+    <main class="return-page">
+      <a class="brand" href="./" aria-label="SEVEN home"><img src="assets/seven-wordmark-v2.png" alt="SEVEN" /></a>
+      <section class="return-content" aria-labelledby="return-title">
+        <h1 id="return-title">Finishing your sign-in</h1>
+        <p id="return-message" role="status" aria-live="polite">Keep this page open while SEVEN finishes connecting your account.</p>
+        <a id="return-app" class="return-button" href="#" hidden>Return to SEVEN</a>
+        <p id="return-hint" class="return-hint" hidden>Once SEVEN opens, you can close this tab.</p>
+      </section>
+    </main>
+  </body>
 </html>

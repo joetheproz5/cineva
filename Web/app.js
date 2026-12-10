@@ -1111,20 +1111,28 @@ window.SEVENNativeAuthCancelled = () => {
   const message = document.querySelector("#auth-message");
   if (message) message.textContent = "Sign-in cancelled. You can try again.";
 };
-function receivePopupOAuthCallback(callback) {
+function receivePopupOAuthCallback(callback, acknowledge = null) {
   if (!pendingPwaOAuthWindow || callback?.type !== "seven-social-oauth-callback"
       || !["google", "discord"].includes(callback.provider) || callback.provider !== pendingPwaOAuthProvider
       || typeof callback.code !== "string" || callback.code.length > 2048) return;
   const popup = pendingPwaOAuthWindow;
+  const channel = pendingPwaOAuthChannel;
   clearInterval(pendingPwaOAuthTimer); pendingPwaOAuthTimer = 0; pendingPwaOAuthWindow = null;
-  try { popup.close(); } catch { }
-  try { pendingPwaOAuthChannel?.close(); } catch { }
-  pendingPwaOAuthChannel = null; pendingPwaOAuthProvider = "";
   sessionStorage.setItem(SOCIAL_OAUTH_CALLBACK_KEY, JSON.stringify({ provider:callback.provider, code:callback.code, error:callback.error === true }));
+  if (typeof callback.handoffId === "string") {
+    const response = { type:"seven-social-oauth-callback-received", handoffId:callback.handoffId };
+    try { acknowledge?.(response); } catch { }
+    try { channel?.postMessage(response); } catch { }
+  }
+  try { popup.close(); } catch { }
+  try { channel?.close(); } catch { }
+  pendingPwaOAuthChannel = null; pendingPwaOAuthProvider = "";
   void finishSocialOAuth();
 }
 window.addEventListener("message", event => {
-  if (event.origin === location.origin && event.source === pendingPwaOAuthWindow) receivePopupOAuthCallback(event.data);
+  if (event.origin === location.origin && event.source === pendingPwaOAuthWindow) {
+    receivePopupOAuthCallback(event.data, response => event.source.postMessage(response, event.origin));
+  }
 });
 async function startSocialOAuth(provider, mode) {
   if (!['google','discord'].includes(provider)) return;
@@ -1163,11 +1171,11 @@ async function startSocialOAuth(provider, mode) {
         }
       } catch { /* Keep the installed PWA transaction available in the opener. */ }
     }
-    const redirect = nativeBridge ? "tv.seven.app://oauth/callback" : new URL("oauth-callback.html", document.baseURI).href;
+    const redirect = nativeBridge?.desktop ? new URL("oauth-callback.html", document.baseURI).href : nativeBridge ? "tv.seven.app://oauth/callback" : new URL("oauth-callback.html", document.baseURI).href;
     const authorize = new URL("/auth/v1/authorize", supabaseUrl); authorize.searchParams.set("provider",provider); authorize.searchParams.set("redirect_to",redirect); authorize.searchParams.set("code_challenge",challenge); authorize.searchParams.set("code_challenge_method","s256");
     if (nativeBridge) {
       await nativeBridge.start(authorize.href);
-      if (nativeBridge.desktop && message) message.textContent = "Finish signing in in your browser. If asked, choose Open SEVEN to return to the app.";
+      if (nativeBridge.desktop && message) message.textContent = "Finish signing in in your browser, then choose Return to SEVEN.";
     }
     else {
       pwaPopup.location.replace(authorize.href);
