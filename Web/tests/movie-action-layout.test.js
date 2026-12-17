@@ -28,6 +28,15 @@ test("movie and series detail pages share the scoped title-page hero and action 
   assert.match(css, /@media \(max-width:650px\)[\s\S]*?\.title-page-more-menu\[data-presentation="sheet"\]/);
 });
 
+test("title-page hero reserves clearance below the Browse button on desktop", () => {
+  const heroRule = css.match(/\.title-detail-hero \{[^}]*\}/)?.[0] || "";
+  const layoutRule = css.match(/\.title-hero-layout \{[^}]*\}/)?.[0] || "";
+  assert.match(heroRule, /min-height:clamp\(440px,56vh,620px\)/);
+  assert.doesNotMatch(heroRule, /(?:^|[;\s])height:/);
+  assert.match(layoutRule, /position:relative/);
+  assert.match(layoutRule, /padding:calc\(152px \+ env\(safe-area-inset-top\)\)/);
+});
+
 test("title-page related posters use existing catalog data and lazy w185/w342 images", () => {
   assert.match(app, /function titleRelatedItems\(item, type\)/);
   assert.match(app, /Object\.values\(state\.catalog \|\| \{\}\)/);
