@@ -9,6 +9,13 @@
     vidfast: "https://vidfast.vc"
   });
   const MAX_DURATION_SECONDS = 172800;
+  // CineSrc does not identify this release reliably. VidFast resolves its
+  // TMDB movie page to Godzilla Minus Zero (1381071).
+  const TITLE_PROVIDER_PREFERENCES = Object.freeze({ "movie:1381071": "vidfast" });
+
+  function preferredTitleProvider(item, fallback) {
+    return TITLE_PROVIDER_PREFERENCES[`${item?.type}:${Number(item?.id)}`] || fallback;
+  }
 
   function originFor(provider) { return PROVIDER_ORIGINS[provider] || null; }
   function isFiniteNumber(value) { return typeof value === "number" && Number.isFinite(value); }
@@ -141,5 +148,5 @@
     return provider === "cinesrc" || provider === "vidfast" ? originFor(provider) : null;
   }
 
-  return { PROVIDER_ORIGINS, originFor, validPlayerEvent, normalizePlayerEvent, normalizePlayerControlEvent, normalizePlayerEpisodeChange, shouldAdoptPlayerEpisodeChange, isTrustedPlayerMessage, isTrustedPlayerControlMessage, isTrustedPlayerEpisodeChange, validPlayerResponse, playerCommandFrame };
+  return { PROVIDER_ORIGINS, preferredTitleProvider, originFor, validPlayerEvent, normalizePlayerEvent, normalizePlayerControlEvent, normalizePlayerEpisodeChange, shouldAdoptPlayerEpisodeChange, isTrustedPlayerMessage, isTrustedPlayerControlMessage, isTrustedPlayerEpisodeChange, validPlayerResponse, playerCommandFrame };
 });

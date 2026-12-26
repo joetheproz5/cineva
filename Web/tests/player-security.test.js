@@ -4,6 +4,13 @@ const security = require("../player-security.js");
 
 const validPayload = { type:"PLAYER_EVENT", data:{ event:"timeupdate", currentTime:42, duration:120 } };
 
+test("prefers the source that identifies Godzilla Minus Zero and preserves other titles", () => {
+  assert.equal(security.preferredTitleProvider({ type:"movie", id:1381071 }, "cinesrc"), "vidfast");
+  assert.equal(security.preferredTitleProvider({ type:"movie", id:940721 }, "cinesrc"), "cinesrc");
+  assert.equal(security.preferredTitleProvider({ type:"tv", id:1381071 }, "cinesrc"), "cinesrc");
+  assert.equal(security.preferredTitleProvider(null, "vidfast"), "vidfast");
+});
+
 test("accepts a well-formed player progress event", () => {
   assert.equal(security.validPlayerEvent(validPayload), true);
 });

@@ -234,7 +234,7 @@ function playerProviderOptionsHTML(selectedProvider) { return PLAYER_PROVIDERS.m
 const UP_NEXT_POLICY = "after-latest";
 const PREVIOUS_EPISODE_WATCHED_PERCENT = 50;
 const NEXT_EPISODE_CONFIRMATION_PERCENT = 25;
-function selectedPlayerProvider() { const activeParty = typeof party === "undefined" ? null : party, partyProvider = activeParty?.code && activeParty.role === "guest" && activeParty.following ? activeParty.provider : null; if (PLAYER_PROVIDERS.includes(partyProvider)) return partyProvider; return preferencePlayerProvider(currentPreferences().playerProvider); }
+function selectedPlayerProvider() { const activeParty = typeof party === "undefined" ? null : party, partyProvider = activeParty?.code && activeParty.role === "guest" && activeParty.following ? activeParty.provider : null; if (PLAYER_PROVIDERS.includes(partyProvider)) return partyProvider; const fallback = preferencePlayerProvider(currentPreferences().playerProvider), player = state.route === "player" ? state.player : null; if (PLAYER_PROVIDERS.includes(player?.providerOverride)) return player.providerOverride; return window.SEVENPlayerSecurity?.preferredTitleProvider(player, fallback) || fallback; }
 function playbackProgressPercent(record = {}) { const duration = Number(record.duration), currentTime = Number(record.currentTime), savedProgress = Number(record.progress); if (Number.isFinite(duration) && duration > 0 && Number.isFinite(currentTime) && currentTime >= 0) return Math.min(100, currentTime / duration * 100); return Number.isFinite(savedProgress) ? Math.min(100, Math.max(0, savedProgress)) : 0; }
 function isDirectNextEpisode(previous, current) { return previous?.type === "tv" && current?.type === "tv" && Number(previous.id) === Number(current.id) && Number(previous.season) === Number(current.season) && Number(current.episode) === Number(previous.episode) + 1; }
 function shouldConfirmPreviousEpisode(previous, current, previousRecord, currentProgress) { return isDirectNextEpisode(previous, current) && playbackProgressPercent(previousRecord) >= PREVIOUS_EPISODE_WATCHED_PERCENT && Number(currentProgress) >= NEXT_EPISODE_CONFIRMATION_PERCENT; }
@@ -3341,7 +3341,7 @@ function renderPlayer() {
   if (state.pendingWatch && !party.code) { const code = state.pendingWatch; state.pendingWatch = null; partyJoin(code); }
   document.querySelector("[data-party-modal]")?.addEventListener("click", showPartyModal);
   document.querySelector("[data-provider-menu]")?.addEventListener("click", event => { event.stopPropagation(); const list = document.querySelector("[data-provider-list]"); if (list) list.hidden = !list.hidden; });
-  document.querySelectorAll("[data-provider-select]").forEach(option => option.onclick = async () => { updateCurrentPreferences({ playerProvider: option.dataset.providerSelect }); await saveAccount(); if (party.code && party.role === "host") { party.hostProvider = option.dataset.providerSelect; party.syncPosition = party.lastHostTime; partyBroadcastState(); } render(); });
+  document.querySelectorAll("[data-provider-select]").forEach(option => option.onclick = async () => { p.providerOverride = option.dataset.providerSelect; updateCurrentPreferences({ playerProvider: option.dataset.providerSelect }); await saveAccount(); if (party.code && party.role === "host") { party.hostProvider = option.dataset.providerSelect; party.syncPosition = party.lastHostTime; partyBroadcastState(); } render(); });
   document.querySelector("iframe.player")?.addEventListener("load", event => {
     const frame = event.currentTarget;
     frame.dataset.partyPlayerReady = "true";
@@ -5103,7 +5103,7 @@ if ("serviceWorker" in navigator) {
   // A newly activated worker can take control a few seconds after launch.
   // Never reload on controllerchange: that restarted the startup ident over
   // the already-rendered Home/auth screen and could cut the first ident short.
-  navigator.serviceWorker.register("service-worker.js?v=494", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
+  navigator.serviceWorker.register("service-worker.js?v=499", { updateViaCache:"none" }).then(registration => registration.update()).catch(() => { /* The app keeps working from the network when registration fails. */ });
 }
 window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); deferredInstallPrompt = event; });
 window.addEventListener("resize", () => {
